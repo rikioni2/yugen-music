@@ -1,0 +1,25 @@
+{
+  "name": "有限ミュージック | YUGEN MUSIC",
+  "short_name": "有限ミュージック",
+  "description": "心が動いた瞬間を、秒で刻む。1日3曲の有限な音楽キュレーション。",
+  "start_url": "/",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#182620",
+  "theme_color": "#182620",
+  "lang": "ja",
+  "icons": [
+    {
+      "src": "/icons/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "/icons/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}

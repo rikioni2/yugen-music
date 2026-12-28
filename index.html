@@ -1,0 +1,141 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <title>有限ミュージック | 心が動いた瞬間を、秒で刻む。</title>
+  <meta name="description" content="1日3曲の有限な音楽キュレーション。心が動いた瞬間を秒で刻み、感性カードに残そう。" />
+  <meta name="theme-color" content="#182620" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="有限ミュージック" />
+  <link rel="manifest" href="/manifest.json" />
+  <link rel="icon" type="image/png" sizes="192x192" href="/icons/icon-192.png" />
+  <link rel="apple-touch-icon" href="/icons/icon-192.png" />
+  <link rel="stylesheet" href="/css/styles.css" />
+</head>
+<body class="theme-calm">
+  <canvas id="particleCanvas"></canvas>
+
+  <div class="app-shell">
+    <header class="app-header">
+      <div class="header-top">
+        <div class="brand-title"><span class="brand-dot"></span>有限ミュージック</div>
+        <div id="countdownPill" class="countdown-pill">次回 21:00 まで --:--:--</div>
+      </div>
+      <div class="theme-switcher">
+        <button class="theme-btn active" data-action="set-theme" data-theme="calm">🌿 森と木</button>
+        <button class="theme-btn" data-action="set-theme" data-theme="cute">🎀 可愛らしい</button>
+        <button class="theme-btn" data-action="set-theme" data-theme="futuristic">⚡ 近未来的</button>
+      </div>
+    </header>
+
+    <main class="main-content">
+      <!-- View 1: Home (Today's 3 Tracks) -->
+      <section id="view-home" class="view-section active">
+        <div class="section-intro">
+          <h2>今日の3通が届いています</h2>
+          <p>封筒をタップして開封し、心が動いた瞬間に「刻む」ボタンを連打してください。</p>
+        </div>
+
+        <div class="influence-card">
+          <div class="influence-head">
+            <span>次回オススメへの反映度</span>
+            <span class="influence-sub">刻みデータの効かせ方</span>
+          </div>
+          <div class="influence-group">
+            <button class="influence-btn" data-action="set-influence" data-level="subtle">控えめ</button>
+            <button class="influence-btn active" data-action="set-influence" data-level="balanced">バランス</button>
+            <button class="influence-btn" data-action="set-influence" data-level="strong">しっかり</button>
+          </div>
+        </div>
+
+        <div id="envelopesList" class="envelopes-list"></div>
+      </section>
+
+      <!-- View 2: Saved Kansei Cards -->
+      <section id="view-cards" class="view-section">
+        <div class="section-intro">
+          <h2>保存した感性カード</h2>
+          <p>あなたが秒単位で刻んだ心の動きの記録です。お気に入りはYouTubeへ保存できます。</p>
+        </div>
+
+        <div class="influence-card">
+          <div class="influence-head">
+            <span>次回オススメへの反映度（ホームと同期）</span>
+          </div>
+          <div class="influence-group">
+            <button class="influence-btn" data-action="set-influence" data-level="subtle">控えめ</button>
+            <button class="influence-btn active" data-action="set-influence" data-level="balanced">バランス</button>
+            <button class="influence-btn" data-action="set-influence" data-level="strong">しっかり</button>
+          </div>
+        </div>
+
+        <div id="savedCardsList" class="cards-list"></div>
+      </section>
+
+      <!-- View 3: Creator Studio -->
+      <section id="view-creator" class="view-section">
+        <div class="section-intro">
+          <h2>クリエイタースタジオ</h2>
+          <p>YouTube楽曲の登録と秒単位の感情ヒートマップ分析。ブーストは公平性のため20曲上限です。</p>
+        </div>
+        <div id="creatorRoot"></div>
+      </section>
+    </main>
+
+    <nav class="bottom-nav">
+      <button class="nav-btn active" data-action="switch-tab" data-tab="home">
+        <span class="nav-ico">✉️</span><span>今日の3曲</span>
+      </button>
+      <button class="nav-btn" data-action="switch-tab" data-tab="cards">
+        <span class="nav-ico">✦</span><span>感性カード</span>
+      </button>
+      <button class="nav-btn" data-action="switch-tab" data-tab="creator">
+        <span class="nav-ico">🎛️</span><span>クリエイター</span>
+      </button>
+    </nav>
+  </div>
+
+  <!-- Player & Kizamu Modal -->
+  <div id="playerModal" class="player-modal">
+    <canvas id="fluidCanvas"></canvas>
+    <div class="player-ui">
+      <div class="player-top">
+        <button class="pill-dark" data-action="close-player">← 閉じる</button>
+        <button id="modeToggleBtn" class="pill-dark" data-action="toggle-player-mode">YouTube再生へ切替</button>
+      </div>
+
+      <div class="media-box">
+        <iframe id="ytFrame" class="yt-frame" allow="autoplay; encrypted-media" allowfullscreen></iframe>
+        <h3 id="playerTitle" class="player-track-title">Track Title</h3>
+        <p id="playerSub" class="player-track-sub">Artist ・ Genre</p>
+        <div id="waveWrap" class="wave-wrap"></div>
+        <div class="time-row">
+          <span id="timeNow">0:00</span>
+          <span id="kizamuCounter">0 回刻みました</span>
+          <span id="timeTotal">1:00</span>
+        </div>
+      </div>
+
+      <div class="kizamu-area">
+        <button class="kizamu-btn" data-action="kizamu">
+          刻む
+          <small>心が動いたら連打</small>
+        </button>
+        <div class="player-controls">
+          <button class="pill-dark" data-action="toggle-kizamu-sound">刻み音：神聖モード</button>
+          <button class="pill-dark" data-action="finish-card">カードに保存して終了</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast"></div>
+
+  <script src="/js/data.js"></script>
+  <script src="/js/sound.js"></script>
+  <script src="/js/fluid.js"></script>
+  <script src="/js/app.js"></script>
+</body>
+</html>
