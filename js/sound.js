@@ -183,30 +183,79 @@ window.YugenSound = (function () {
     playTone(1567.98, 0.09, 0.62, 'triangle', 0.055, true);
   }
 
-  // 感性カード保存時の控えめな「刻印スタンプ音」（効果音OFF時は無音・ユーザー操作後のみ発音）
+  // 感性カード保存時の「物理スタンプ着弾音」（効果音OFF時は無音・ユーザー操作後のみ発音）
   function playStampSound() {
     if (!kizamuSacred || !userInteracted) return;
     const ac = ensureCtx();
     if (!ac) return;
 
     const now = ac.currentTime;
-    // 1. 封蝋・刻印を押す低い減衰音
-    const thudOsc = ac.createOscillator();
-    const thudGain = ac.createGain();
-    thudOsc.type = 'sine';
-    thudOsc.frequency.setValueAtTime(142, now);
-    thudOsc.frequency.exponentialRampToValueAtTime(54, now + 0.14);
-    thudGain.gain.setValueAtTime(0.001, now);
-    thudGain.gain.linearRampToValueAtTime(0.16, now + 0.012);
-    thudGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.19);
-    thudOsc.connect(thudGain);
-    thudGain.connect(master);
-    thudOsc.start(now);
-    thudOsc.stop(now + 0.22);
 
-    // 2. 箔押しが定着する繊細な高音残響
-    playTone(1046.5, 0.04, 0.55, 'sine', 0.055, true);
-    playTone(1567.98, 0.09, 0.72, 'triangle', 0.045, true);
+    // 1. 重みのある低い着弾ドン音（152Hz → 42Hz へのパンチある急降下）
+    const bodyOsc = ac.createOscillator();
+    const bodyGain = ac.createGain();
+    bodyOsc.type = 'sine';
+    bodyOsc.frequency.setValueAtTime(152, now);
+    bodyOsc.frequency.exponentialRampToValueAtTime(42, now + 0.14);
+    bodyGain.gain.setValueAtTime(0.001, now);
+    bodyGain.gain.linearRampToValueAtTime(0.26, now + 0.007);
+    bodyGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.22);
+    bodyOsc.connect(bodyGain);
+    bodyGain.connect(master);
+    bodyOsc.start(now);
+    bodyOsc.stop(now + 0.25);
+
+    const punchOsc = ac.createOscillator();
+    const punchGain = ac.createGain();
+    punchOsc.type = 'triangle';
+    punchOsc.frequency.setValueAtTime(140, now);
+    punchOsc.frequency.exponentialRampToValueAtTime(46, now + 0.085);
+    punchGain.gain.setValueAtTime(0.001, now);
+    punchGain.gain.linearRampToValueAtTime(0.11, now + 0.005);
+    punchGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.11);
+    punchOsc.connect(punchGain);
+    punchGain.connect(master);
+    punchOsc.start(now);
+    punchOsc.stop(now + 0.13);
+
+    // 2. 乾いた印影・紙打ちの短いアタック音（フィルタ整形ノイズバースト）
+    try {
+      const noiseDur = 0.065;
+      const sampleCount = Math.max(1, Math.floor(ac.sampleRate * noiseDur));
+      const noiseBuf = ac.createBuffer(1, sampleCount, ac.sampleRate);
+      const ch = noiseBuf.getChannelData(0);
+      for (let i = 0; i < sampleCount; i++) {
+        const env = Math.pow(1 - i / sampleCount, 2.2);
+        ch[i] = (Math.random() * 2 - 1) * env;
+      }
+      const noiseSrc = ac.createBufferSource();
+      noiseSrc.buffer = noiseBuf;
+
+      const bp = ac.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.setValueAtTime(920, now);
+      bp.Q.setValueAtTime(1.1, now);
+
+      const lp = ac.createBiquadFilter();
+      lp.type = 'lowpass';
+      lp.frequency.setValueAtTime(1850, now);
+
+      const noiseGain = ac.createGain();
+      noiseGain.gain.setValueAtTime(0.001, now);
+      noiseGain.gain.linearRampToValueAtTime(0.22, now + 0.004);
+      noiseGain.gain.exponentialRampToValueAtTime(0.0001, now + noiseDur);
+
+      noiseSrc.connect(bp);
+      bp.connect(lp);
+      lp.connect(noiseGain);
+      noiseGain.connect(master);
+      noiseSrc.start(now);
+      noiseSrc.stop(now + noiseDur + 0.01);
+    } catch (_) {}
+
+    // 3. ごく控えめな金属／箔の余韻
+    playTone(1318.51, 0.025, 0.52, 'sine', 0.032, true);
+    playTone(1975.53, 0.06, 0.62, 'triangle', 0.024, true);
   }
 
   function startDemoLoop() {

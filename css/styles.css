@@ -1307,12 +1307,29 @@ body.mode-creator .btn-primary-full {
    ========================================================= */
 .player-modal {
   overscroll-behavior-y: contain;
+  opacity: 1;
+  transition: opacity 0.28s ease;
+}
+.player-modal.is-prewarming {
+  opacity: 0;
+  pointer-events: none;
 }
 
 .player-top-right {
   display: flex;
   align-items: center;
   gap: 6px;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+
+.pill-unmute {
+  border-color: rgba(245, 198, 108, 0.65);
+  background: rgba(245, 198, 108, 0.2);
+  color: #FFE4A3;
+}
+.pill-unmute.is-hidden {
+  display: none;
 }
 
 .yt-frame {
@@ -1542,13 +1559,117 @@ body.theme-cute .env-tag-pill {
 }
 
 /* =========================================================
-   Kansei Card Stamping / Emboss / Foil-Press Peak-End Modal
+   800ms Envelope Opening Sequence (Seal -> Flap/Glow -> Rise)
+   ========================================================= */
+.env-inner-glow {
+  position: absolute;
+  left: 10%;
+  right: 10%;
+  top: 2px;
+  height: 76px;
+  border-radius: 50%;
+  z-index: 5;
+  pointer-events: none;
+  opacity: 0;
+  transform: scale(0.65) translateY(16px);
+  background: radial-gradient(ellipse at center, rgba(255, 232, 168, 0.92) 0%, rgba(245, 190, 92, 0.42) 48%, transparent 76%);
+  filter: blur(6px);
+}
+body.theme-cute .env-inner-glow {
+  background: radial-gradient(ellipse at center, rgba(255, 240, 248, 0.96) 0%, rgba(255, 152, 204, 0.52) 50%, transparent 76%);
+}
+body.theme-futuristic .env-inner-glow {
+  background: radial-gradient(ellipse at center, rgba(165, 243, 252, 0.95) 0%, rgba(34, 211, 238, 0.5) 48%, transparent 76%);
+}
+
+.env-rising-card {
+  position: absolute;
+  left: 14px;
+  right: 14px;
+  top: 16px;
+  padding: 12px 14px;
+  border-radius: 13px;
+  background: var(--surface);
+  color: var(--text);
+  border: 1px solid var(--accent);
+  box-shadow: 0 12px 28px rgba(0, 0, 0, 0.28);
+  z-index: 6;
+  opacity: 0;
+  pointer-events: none;
+  transform: translateY(18px) scale(0.92);
+}
+.env-rising-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 6px;
+  font-size: 0.72rem;
+  font-weight: 800;
+  color: var(--primary);
+}
+.env-rising-sil {
+  height: 36px;
+  border-radius: 8px;
+  padding: 3px 5px;
+  background: var(--surface-2);
+  color: var(--accent);
+}
+.env-rising-sil svg {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+.envelope-wrapper.is-opening-other {
+  opacity: 0.45;
+  pointer-events: none;
+  transition: opacity 0.25s ease;
+}
+.envelope-wrapper.is-opening-seq {
+  z-index: 20;
+}
+.envelope-wrapper.is-opening-seq .env-seal {
+  animation: envSealCrack 0.22s ease-out forwards;
+}
+@keyframes envSealCrack {
+  0% { transform: translate(-50%, -50%) scale(1) rotate(0deg); opacity: 1; }
+  45% { transform: translate(-50%, -50%) scale(1.36) rotate(-10deg); opacity: 1; }
+  100% { transform: translate(-50%, -50%) scale(1.85) rotate(14deg); opacity: 0; }
+}
+.envelope-wrapper.is-opening-seq .env-flap {
+  transform: rotateX(175deg);
+  transition: transform 0.38s 0.14s cubic-bezier(0.22, 1, 0.36, 1);
+  z-index: 2;
+}
+.envelope-wrapper.is-opening-seq .env-inner-glow {
+  animation: envInnerGlow 0.48s 0.15s ease-out forwards;
+}
+@keyframes envInnerGlow {
+  0% { opacity: 0; transform: scale(0.65) translateY(16px); }
+  45% { opacity: 1; transform: scale(1.18) translateY(-16px); }
+  100% { opacity: 0.72; transform: scale(1.28) translateY(-28px); }
+}
+.envelope-wrapper.is-opening-seq .env-rising-card {
+  z-index: 15;
+  animation: envCardRise 0.38s 0.42s cubic-bezier(0.2, 0.9, 0.3, 1) forwards;
+}
+@keyframes envCardRise {
+  0% { opacity: 0; transform: translateY(18px) scale(0.92); }
+  55% { opacity: 1; transform: translateY(-48px) scale(1.01); }
+  100% { opacity: 0.98; transform: translateY(-56px) scale(1.02); }
+}
+
+/* =========================================================
+   Kansei Card Stamping: Quest-Clear Slam Impact Animation
    ========================================================= */
 .stamp-sheet {
   padding: 18px 16px;
   max-width: 410px;
 }
 .stamp-card {
+  --stamp-ink: #C58625;
+  --stamp-ink-glow: rgba(234, 184, 84, 0.52);
   position: relative;
   overflow: hidden;
   border-radius: 18px;
@@ -1557,18 +1678,47 @@ body.theme-cute .env-tag-pill {
   border: 1.5px solid var(--accent);
   box-shadow: 0 14px 34px rgba(0, 0, 0, 0.24), inset 0 1px 0 rgba(255, 255, 255, 0.22);
   margin-bottom: 14px;
+  animation: cardImpactShake 0.22s 0.54s ease-out both;
 }
+@keyframes cardImpactShake {
+  0%   { transform: translate(0, 0); }
+  18%  { transform: translate(-6px, 5px); }
+  38%  { transform: translate(6px, -4px); }
+  58%  { transform: translate(-4px, 3px); }
+  78%  { transform: translate(3px, -2px); }
+  90%  { transform: translate(-1px, 1px); }
+  100% { transform: translate(0, 0); }
+}
+
 .stamp-card::after {
   content: "";
   position: absolute;
   inset: -20% -60%;
-  background: linear-gradient(115deg, transparent 36%, rgba(255, 240, 198, 0.34) 50%, transparent 64%);
+  background: linear-gradient(115deg, transparent 36%, rgba(255, 240, 198, 0.36) 50%, transparent 64%);
   transform: translateX(-100%);
   pointer-events: none;
-  animation: foilSheen 1.15s 0.28s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+  z-index: 4;
+  animation: foilSheen 1.05s 0.65s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+.stamp-card.card-tex-midnight::after {
+  background: linear-gradient(115deg, transparent 32%, rgba(255, 248, 224, 0.52) 48%, rgba(168, 210, 255, 0.32) 55%, transparent 68%);
 }
 @keyframes foilSheen {
   to { transform: translateX(100%); }
+}
+
+/* Slot-Specific Ink Colors */
+.stamp-card.stamp-ink-main {
+  --stamp-ink: #C58625;
+  --stamp-ink-glow: rgba(234, 184, 84, 0.55);
+}
+.stamp-card.stamp-ink-sub {
+  --stamp-ink: #4A7EC7;
+  --stamp-ink-glow: rgba(138, 184, 240, 0.55);
+}
+.stamp-card.stamp-ink-spice {
+  --stamp-ink: #D93829;
+  --stamp-ink-glow: rgba(242, 92, 77, 0.58);
 }
 
 .stamp-seal-row {
@@ -1578,29 +1728,19 @@ body.theme-cute .env-tag-pill {
   gap: 8px;
   margin-bottom: 10px;
 }
-.stamp-seal {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
+.stamp-header-tag {
   font-size: 0.68rem;
-  font-weight: 900;
+  font-weight: 800;
   letter-spacing: 0.08em;
-  padding: 4px 10px;
-  border-radius: 999px;
-  color: #24180B;
-  background: linear-gradient(135deg, #FCE3A1, #D49C42);
-  box-shadow: 0 4px 14px rgba(212, 156, 66, 0.45), inset 0 1px 1px rgba(255, 255, 255, 0.65);
-  animation: stampPress 0.5s cubic-bezier(0.2, 1.35, 0.4, 1) forwards;
-}
-@keyframes stampPress {
-  0% { opacity: 0; transform: scale(1.85) rotate(-10deg); }
-  70% { opacity: 1; transform: scale(0.94) rotate(2deg); }
-  100% { opacity: 1; transform: scale(1) rotate(0deg); }
+  color: var(--accent);
+  text-transform: uppercase;
 }
 
 .stamp-reveal-meta {
+  position: relative;
+  z-index: 2;
   opacity: 0;
-  animation: blindRevealFade 0.65s 0.28s ease forwards;
+  animation: blindRevealFade 0.55s 0.14s ease forwards;
 }
 .stamp-reveal-title {
   margin: 0 0 2px;
@@ -1616,6 +1756,7 @@ body.theme-cute .env-tag-pill {
 
 .stamp-wave-wrap {
   position: relative;
+  z-index: 2;
   margin: 12px 0 8px;
   padding: 10px 8px 5px;
   border-radius: 12px;
@@ -1629,19 +1770,131 @@ body.theme-cute .env-tag-pill {
   height: 78px;
   display: block;
   clip-path: inset(0 100% 0 0);
-  animation: waveBurnIn 0.85s 0.15s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+  animation: waveBurnIn 0.62s 0.06s cubic-bezier(0.22, 1, 0.36, 1) forwards;
 }
 @keyframes waveBurnIn {
   to { clip-path: inset(0 0 0 0); }
 }
 
 .stamp-stats-row {
+  position: relative;
+  z-index: 2;
   display: flex;
-  justify-content: space-between;
-  align-items: center;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  padding-right: 96px;
+  min-height: 36px;
   font-size: 0.74rem;
   color: var(--text-sub);
   font-weight: 700;
+}
+
+/* Physical Stamp Impact Layer (Bottom-Right Margin & Wave Edge) */
+.stamp-impact-layer {
+  position: absolute;
+  right: 10px;
+  bottom: 8px;
+  width: 90px;
+  height: 90px;
+  pointer-events: none;
+  z-index: 6;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.stamp-mark-wrap {
+  position: relative;
+  width: 88px;
+  height: 88px;
+  color: var(--stamp-ink);
+  opacity: 0;
+  transform: scale(3.6) rotate(-28deg);
+  filter: blur(4px);
+  will-change: transform, opacity, filter;
+  animation: stampSlam 0.30s 0.32s cubic-bezier(0.22, 0.85, 0.32, 1) forwards;
+}
+.stamp-card.card-tex-midnight .stamp-seal-svg {
+  filter: drop-shadow(0 0 7px var(--stamp-ink-glow)) brightness(1.12);
+}
+.stamp-seal-svg {
+  width: 100%;
+  height: 100%;
+  display: block;
+  filter: drop-shadow(0 2px 5px rgba(0, 0, 0, 0.25));
+}
+
+@keyframes stampSlam {
+  0% {
+    opacity: 0;
+    transform: scale(3.6) rotate(-28deg);
+    filter: blur(4px);
+  }
+  42% {
+    opacity: 0.92;
+    transform: scale(1.65) rotate(-17deg);
+    filter: blur(1px);
+  }
+  73% {
+    opacity: 1;
+    transform: scale(0.92) rotate(-10deg);
+    filter: blur(0px);
+  }
+  88% {
+    opacity: 1;
+    transform: scale(1.03) rotate(-12.5deg);
+    filter: blur(0px);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1) rotate(-12deg);
+    filter: blur(0px);
+  }
+}
+
+.stamp-shockwave {
+  position: absolute;
+  inset: 8px;
+  border-radius: 50%;
+  border: 2.5px solid var(--stamp-ink);
+  box-shadow: 0 0 14px var(--stamp-ink-glow);
+  opacity: 0;
+  transform: scale(0.45);
+  animation: stampShockwave 0.42s 0.54s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+@keyframes stampShockwave {
+  0% { opacity: 0.9; transform: scale(0.45); }
+  100% { opacity: 0; transform: scale(2.45); }
+}
+
+.stamp-sparks {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+.stamp-spark {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: var(--sz, 5px);
+  height: var(--sz, 5px);
+  border-radius: 50%;
+  background: var(--stamp-ink);
+  box-shadow: 0 0 6px var(--stamp-ink-glow);
+  opacity: 0;
+  transform: translate(-50%, -50%) scale(0.4);
+  animation: stampSparkBurst 0.40s 0.54s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+@keyframes stampSparkBurst {
+  0% {
+    opacity: 0.95;
+    transform: translate(-50%, -50%) scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: translate(calc(-50% + var(--dx)), calc(-50% + var(--dy))) scale(0.18);
+  }
 }
 
 /* Client-Side Card Textures (Slot & Time-of-Day, zero Firestore schema changes) */
@@ -1691,14 +1944,30 @@ body.theme-futuristic .stamp-card.card-tex-midnight {
 @media (prefers-reduced-motion: reduce) {
   .envelope-wrapper.is-charging .envelope-stage,
   .envelope-wrapper.is-spinning .env-vinyl,
+  .envelope-wrapper.is-opening-seq .env-seal,
+  .envelope-wrapper.is-opening-seq .env-inner-glow,
+  .envelope-wrapper.is-opening-seq .env-rising-card,
+  .stamp-card,
   .stamp-card::after,
-  .stamp-seal,
   .stamp-reveal-meta,
   .reveal-fade-in {
     animation: none !important;
     opacity: 1 !important;
     transform: none !important;
     filter: none !important;
+  }
+  .stamp-mark-wrap {
+    animation: stampFadeCalm 0.3s ease forwards !important;
+    filter: none !important;
+    transform: scale(1) rotate(-12deg) !important;
+  }
+  @keyframes stampFadeCalm {
+    from { opacity: 0; }
+    to { opacity: 1; }
+  }
+  .stamp-shockwave,
+  .stamp-sparks {
+    display: none !important;
   }
   .stamp-wave-wrap svg {
     animation: none !important;

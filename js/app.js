@@ -20,6 +20,10 @@
     influence: 'balanced',
     dailyTracks: JSON.parse(JSON.stringify(window.YUGEN_DATA.dailyTracks)),
     revealedTracks: {},
+    isOpeningEnvelope: false,
+    envelopeOpeningId: null,
+    envelopeOpenTimer: null,
+    stampImpactTimer: null,
     savedCards: DB ? DB.getLocalCards() : JSON.parse(JSON.stringify(window.YUGEN_DATA.initialSavedCards)),
     cardsLoading: false,
     user: null,
@@ -57,6 +61,9 @@
       hasStartedPlaying: false,
       pendingAutoplay: false,
       pendingVideo: null,
+      prewarmMuted: false,
+      pendingMutedStart: false,
+      muteCheckTimer: null,
       sec: 0,
       duration: 60,
       listenedSec: 0,
@@ -87,7 +94,7 @@
     if (state.player.pendingVideo && state.player.mode === 'youtube') {
       const pv = state.player.pendingVideo;
       state.player.pendingVideo = null;
-      mountYouTubePlayer(pv.videoId, pv.startSec);
+      mountYouTubePlayer(pv.videoId, pv.startSec, { startMuted: state.player.pendingMutedStart });
     }
   };
   if (window.YT && window.YT.Player) {
@@ -203,9 +210,60 @@
     }
 
     return {
+      slot,
       className: classes.join(' '),
       chipsHtml: chips.map((c) => `<span class="card-tex-chip">${esc(c)}</span>`).join('')
     };
+  }
+
+  function buildStampSealSvg(slot, uidSuffix) {
+    const filterId = 'ink-tex-' + String(uidSuffix || '0').replace(/[^A-Za-z0-9_-]/g, '');
+    const slotLabel = slot === 'スパイス枠' ? 'SPICE' : (slot === 'サブ枠' ? 'SUB' : 'MAIN');
+    return `
+      <svg class="stamp-seal-svg" viewBox="0 0 100 100" aria-hidden="true">
+        <defs>
+          <filter id="${filterId}" x="-8%" y="-8%" width="116%" height="116%">
+            <feTurbulence type="fractalNoise" baseFrequency="0.85" numOctaves="2" result="noise" />
+            <feDisplacementMap in="SourceGraphic" in2="noise" scale="1.4" xChannelSelector="R" yChannelSelector="G" />
+          </filter>
+        </defs>
+        <g filter="url(#${filterId})">
+          <circle cx="50" cy="50" r="45" fill="currentColor" fill-opacity="0.09" stroke="currentColor" stroke-width="3.4" />
+          <circle cx="50" cy="50" r="39" fill="none" stroke="currentColor" stroke-width="1.4" stroke-dasharray="4 2.5" />
+          <circle cx="50" cy="50" r="34.5" fill="none" stroke="currentColor" stroke-width="1.1" opacity="0.85" />
+          <polygon points="50,7 52.5,12 47.5,12" fill="currentColor" />
+          <polygon points="50,93 52.5,88 47.5,88" fill="currentColor" />
+          <polygon points="7,50 12,47.5 12,52.5" fill="currentColor" />
+          <polygon points="93,50 88,47.5 88,52.5" fill="currentColor" />
+          <text x="50" y="30" text-anchor="middle" font-size="7.2" font-weight="900" letter-spacing="1.6" fill="currentColor">ENGRAVED</text>
+          <text x="50" y="59" text-anchor="middle" font-size="25" font-weight="900" font-family="serif" fill="currentColor">刻印</text>
+          <line x1="25" y1="65" x2="75" y2="65" stroke="currentColor" stroke-width="1" opacity="0.7" />
+          <text x="50" y="76" text-anchor="middle" font-size="7.2" font-weight="800" letter-spacing="1.4" fill="currentColor">${slotLabel}</text>
+        </g>
+      </svg>
+    `;
+  }
+
+  function buildStampSparksHtml() {
+    const vectors = [
+      { dx: '-46px', dy: '-30px', sz: '5px' },
+      { dx: '-22px', dy: '-48px', sz: '4px' },
+      { dx: '14px',  dy: '-50px', sz: '5px' },
+      { dx: '42px',  dy: '-34px', sz: '4px' },
+      { dx: '52px',  dy: '-6px',  sz: '6px' },
+      { dx: '44px',  dy: '28px',  sz: '4px' },
+      { dx: '16px',  dy: '46px',  sz: '5px' },
+      { dx: '-20px', dy: '44px',  sz: '4px' },
+      { dx: '-48px', dy: '22px',  sz: '5px' },
+      { dx: '-52px', dy: '-4px',  sz: '4px' }
+    ];
+    return `
+      <div class="stamp-sparks" aria-hidden="true">
+        ${vectors.map((v) =>
+          `<span class="stamp-spark" style="--dx:${v.dx};--dy:${v.dy};--sz:${v.sz};"></span>`
+        ).join('')}
+      </div>
+    `;
   }
 
   /* ---- Calm Waveform Silhouette for Blind Envelopes ---- */
@@ -469,8 +527,17 @@
     const body = document.getElementById('stampModalBody');
     if (!modal || !body || !card) return;
 
+    if (state.stampImpactTimer) {
+      clearTimeout(state.stampImpactTimer);
+      state.stampImpactTimer = null;
+    }
+
     const dur = Math.max(1, card.duration || 60);
     const tex = getCardTextureMeta(card, opts.slot);
+    const inkClass = tex.slot === 'スパイス枠'
+      ? 'stamp-ink-spice'
+      : (tex.slot === 'サブ枠' ? 'stamp-ink-sub' : 'stamp-ink-main');
+
     const svgHtml = buildDensitySvg(card.bins, {
       id: 'stamp-' + (card.id || Date.now()),
       stroke: 'var(--accent)',
@@ -497,9 +564,9 @@
       `;
 
     body.innerHTML = `
-      <div class="stamp-card ${tex.className}">
+      <div class="stamp-card ${tex.className} ${inkClass}">
         <div class="stamp-seal-row">
-          <span class="stamp-seal">✦ 感性カード刻印</span>
+          <span class="stamp-header-tag">✦ KANSEI CARD</span>
           <span class="kansei-count">✦ ${card.totalTaps}刻み</span>
         </div>
         <div class="stamp-reveal-meta">
@@ -516,6 +583,13 @@
           <span>最高潮：${fmtTime(card.peakSec)}</span>
           <span>${esc(saveStatusText)}</span>
         </div>
+        <div class="stamp-impact-layer">
+          <div class="stamp-shockwave"></div>
+          ${buildStampSparksHtml()}
+          <div class="stamp-mark-wrap">
+            ${buildStampSealSvg(tex.slot, card.id || Date.now())}
+          </div>
+        </div>
       </div>
       <div class="overlay-actions">
         ${actionHtml}
@@ -524,10 +598,20 @@
 
     modal.classList.add('open');
     modal.setAttribute('aria-hidden', 'false');
-    window.YugenSound.playStampSound();
+
+    // スタンプ着弾フレーム（540ms）に完全同期して着弾音＋振動を発火
+    state.stampImpactTimer = setTimeout(() => {
+      state.stampImpactTimer = null;
+      window.YugenSound.playStampSound();
+      vibrateSafe([40, 20, 18]);
+    }, 540);
   }
 
   function closeStampModal() {
+    if (state.stampImpactTimer) {
+      clearTimeout(state.stampImpactTimer);
+      state.stampImpactTimer = null;
+    }
     const modal = document.getElementById('stampModal');
     if (modal) {
       modal.classList.remove('open');
@@ -883,6 +967,14 @@
         <div class="envelope-wrapper" id="env-${esc(t.id)}" data-track-id="${esc(t.id)}">
           <div class="envelope-stage" data-action="open-blind-envelope" data-id="${esc(t.id)}">
             <div class="env-back"></div>
+            <div class="env-inner-glow"></div>
+            <div class="env-rising-card" aria-hidden="true">
+              <div class="env-rising-head">
+                <span>${esc(t.icon)} ${esc(t.slot)}</span>
+                <span># ${esc(primaryTag)}</span>
+              </div>
+              <div class="env-rising-sil">${silhouetteSvg}</div>
+            </div>
             <span class="cyber-status">${isRevealed ? 'REVEALED' : 'BLIND // 21:00 JST'}</span>
 
             <div class="env-front">
@@ -909,13 +1001,51 @@
     }).join('');
   }
 
+  function cancelEnvelopeOpening() {
+    if (state.envelopeOpenTimer) {
+      clearTimeout(state.envelopeOpenTimer);
+      state.envelopeOpenTimer = null;
+    }
+    if (state.player.muteCheckTimer) {
+      clearTimeout(state.player.muteCheckTimer);
+      state.player.muteCheckTimer = null;
+    }
+    state.isOpeningEnvelope = false;
+    state.envelopeOpeningId = null;
+    state.player.prewarmMuted = false;
+    state.player.pendingMutedStart = false;
+
+    document.querySelectorAll('.envelope-wrapper').forEach((el) => {
+      el.classList.remove('is-opening-seq', 'is-opening-other');
+    });
+
+    const modal = document.getElementById('playerModal');
+    if (modal) modal.classList.remove('is-prewarming');
+  }
+
+  function updateUnmuteFallbackBtn() {
+    const btn = document.getElementById('unmuteFallbackBtn');
+    if (!btn) return;
+    const isStillMuted = state.player.mode === 'youtube'
+      && !state.player.prewarmMuted
+      && state.ytPlayer
+      && state.ytPlayerReady
+      && typeof state.ytPlayer.isMuted === 'function'
+      && state.ytPlayer.isMuted();
+    btn.classList.toggle('is-hidden', !isStillMuted);
+  }
+
   function handleEnvelopeDirectOpen(id, evt) {
+    if (state.isOpeningEnvelope) return;
     const track = state.dailyTracks.find((t) => t.id === id);
     if (!track) return;
     if (track.playsLeft <= 0) {
       showToast('この曲の本日の再生回数上限に達しました');
       return;
     }
+
+    state.isOpeningEnvelope = true;
+    state.envelopeOpeningId = id;
 
     const wrapper = document.getElementById('env-' + id);
     let cx = evt && evt.clientX ? evt.clientX : window.innerWidth / 2;
@@ -926,16 +1056,68 @@
       cy = rect.top + 80;
     }
 
-    // 1タップのユーザー操作コンテキスト内で効果音・パーティクル・YouTube再生を直接起動
+    // 1. 封筒800ms開封演出を即時開始（他封筒はロック）
+    document.querySelectorAll('.envelope-wrapper').forEach((el) => {
+      if (el.id === 'env-' + id) el.classList.add('is-opening-seq');
+      else el.classList.add('is-opening-other');
+    });
+
     window.YugenSound.playEnvelopeOpen(state.theme);
     window.YugenVisuals.triggerEnvelopeBurst(cx, cy, state.theme);
     vibrateSafe(15);
 
+    // 2. ユーザー操作イベント内で同期的にプレイヤーを裏側（opacity:0）準備し、mute() → playVideo() を即時開始
     const shouldBeBlind = !state.revealedTracks[track.id];
     openPlayerWithTrack(track, 0, {
       blindMode: shouldBeBlind,
-      fromUserGesture: true
+      fromUserGesture: true,
+      prewarmMuted: true
     });
+
+    // 3. 800ms後に頭出し（0.25秒以上進んでいれば0秒へ）＋ unMute() ＋ プレイヤー前面クロスフェード
+    state.envelopeOpenTimer = setTimeout(() => {
+      state.envelopeOpenTimer = null;
+      state.isOpeningEnvelope = false;
+      state.envelopeOpeningId = null;
+
+      document.querySelectorAll('.envelope-wrapper').forEach((el) => {
+        el.classList.remove('is-opening-seq', 'is-opening-other');
+      });
+
+      const modal = document.getElementById('playerModal');
+      if (!modal || !modal.classList.contains('open')) return;
+
+      state.player.prewarmMuted = false;
+      state.player.pendingMutedStart = false;
+
+      if (state.player.mode === 'youtube' && state.ytPlayer && state.ytPlayerReady) {
+        try {
+          const cur = typeof state.ytPlayer.getCurrentTime === 'function'
+            ? (state.ytPlayer.getCurrentTime() || 0)
+            : 0;
+          if (cur >= 0.25 && typeof state.ytPlayer.seekTo === 'function') {
+            state.ytPlayer.seekTo(0, true);
+            state.player.sec = 0;
+            renderLiveDensity();
+          }
+          if (typeof state.ytPlayer.unMute === 'function') state.ytPlayer.unMute();
+          if (typeof state.ytPlayer.setVolume === 'function') state.ytPlayer.setVolume(100);
+          if (!state.player.playing && typeof state.ytPlayer.playVideo === 'function') {
+            state.ytPlayer.playVideo();
+          }
+        } catch (_) {}
+      }
+
+      modal.classList.remove('is-prewarming');
+      window.YugenVisuals.startFluid(state.theme);
+
+      // ブラウザ制限でミュート解除できなかった場合のフォールバック判定
+      clearTimeout(state.player.muteCheckTimer);
+      state.player.muteCheckTimer = setTimeout(() => {
+        state.player.muteCheckTimer = null;
+        updateUnmuteFallbackBtn();
+      }, 240);
+    }, 800);
   }
 
   /* ---- Build TOP3 Peak Chips HTML ---- */
@@ -1327,7 +1509,9 @@
     }
   }
 
-  function mountYouTubePlayer(videoId, startSec) {
+  function mountYouTubePlayer(videoId, startSec, options) {
+    const opts = options || {};
+    const startMuted = !!opts.startMuted;
     const host = document.getElementById('ytPlayerHost');
     if (!host) return;
     host.classList.add('active');
@@ -1335,10 +1519,17 @@
 
     const seekStart = Math.max(0, Math.floor(startSec || 0));
     state.player.pendingAutoplay = true;
+    state.player.pendingMutedStart = startMuted;
 
-    // 既存プレイヤーが生きていればユーザー操作イベント内で直接 loadVideoById + playVideo を呼ぶ
+    // 既存プレイヤーが生きていればユーザー操作イベント内で直接 mute/unMute → loadVideoById → playVideo
     if (state.ytPlayer && state.ytPlayerReady && typeof state.ytPlayer.loadVideoById === 'function') {
       try {
+        if (startMuted && typeof state.ytPlayer.mute === 'function') {
+          state.ytPlayer.mute();
+        } else if (!startMuted && typeof state.ytPlayer.unMute === 'function') {
+          state.ytPlayer.unMute();
+          if (typeof state.ytPlayer.setVolume === 'function') state.ytPlayer.setVolume(100);
+        }
         state.ytPlayer.loadVideoById({ videoId, startSeconds: seekStart });
         state.ytPlayer.playVideo();
         return;
@@ -1356,7 +1547,7 @@
     host.appendChild(inner);
 
     if (!state.ytApiReady || !window.YT || !window.YT.Player) {
-      state.player.pendingVideo = { videoId, startSec: seekStart };
+      state.player.pendingVideo = { videoId, startSec: seekStart, startMuted };
       showToast('YouTubeプレイヤーの準備ができ次第再生を開始します…');
       return;
     }
@@ -1369,6 +1560,7 @@
       playerVars: {
         autoplay: 1,
         playsinline: 1,
+        mute: startMuted ? 1 : 0,
         rel: 0,
         modestbranding: 1,
         start: seekStart
@@ -1382,15 +1574,36 @@
             try { ev.target.seekTo(seekStart, true); } catch (_) {}
           }
           renderLiveDensity();
+
+          if (state.player.pendingMutedStart) {
+            try { ev.target.mute(); } catch (_) {}
+          } else {
+            try {
+              if (typeof ev.target.unMute === 'function') ev.target.unMute();
+              if (typeof ev.target.setVolume === 'function') ev.target.setVolume(100);
+            } catch (_) {}
+          }
+
           if (state.player.pendingAutoplay) {
             state.player.pendingAutoplay = false;
             try { ev.target.playVideo(); } catch (_) {}
+          }
+
+          if (!state.player.prewarmMuted) {
+            clearTimeout(state.player.muteCheckTimer);
+            state.player.muteCheckTimer = setTimeout(() => {
+              state.player.muteCheckTimer = null;
+              updateUnmuteFallbackBtn();
+            }, 240);
           }
         },
         onStateChange: (ev) => {
           if (ev.data === window.YT.PlayerState.PLAYING) {
             state.player.playing = true;
-            state.player.hasStartedPlaying = true;
+            if (!state.player.prewarmMuted) {
+              state.player.hasStartedPlaying = true;
+              updateUnmuteFallbackBtn();
+            }
             const dur = ev.target.getDuration();
             if (dur && dur > 0) state.player.duration = Math.floor(dur);
           } else if (ev.data === window.YT.PlayerState.PAUSED) {
@@ -1405,9 +1618,12 @@
       }
     });
 
-    // 準備済み直後ならユーザー操作内で直接 playVideo() も試行
-    if (state.ytPlayer && typeof state.ytPlayer.playVideo === 'function') {
-      try { state.ytPlayer.playVideo(); } catch (_) {}
+    // 準備済み直後ならユーザー操作内で直接 mute() → playVideo() も試行
+    if (state.ytPlayer) {
+      try {
+        if (startMuted && typeof state.ytPlayer.mute === 'function') state.ytPlayer.mute();
+        if (typeof state.ytPlayer.playVideo === 'function') state.ytPlayer.playVideo();
+      } catch (_) {}
     }
   }
 
@@ -1472,6 +1688,11 @@
     state.player.mvExpanded = false;
     state.player.blindMode = !!opts.blindMode;
     state.player.revealed = !opts.blindMode;
+    state.player.prewarmMuted = !!opts.prewarmMuted;
+    state.player.pendingMutedStart = !!opts.prewarmMuted;
+
+    const unmuteBtn = document.getElementById('unmuteFallbackBtn');
+    if (unmuteBtn) unmuteBtn.classList.add('is-hidden');
 
     document.getElementById('modeToggleBtn').textContent = 'デモ音源へ切替';
     renderPlayerMeta(false);
@@ -1482,19 +1703,26 @@
     if (hint) hint.classList.remove('hidden');
 
     renderLiveDensity();
-    document.getElementById('playerModal').classList.add('open');
-    window.YugenVisuals.startFluid(state.theme);
+    const modal = document.getElementById('playerModal');
+    if (modal) {
+      modal.classList.toggle('is-prewarming', !!opts.prewarmMuted);
+      modal.classList.add('open');
+    }
+    if (!opts.prewarmMuted) {
+      window.YugenVisuals.startFluid(state.theme);
+    }
     window.YugenSound.stopDemoLoop();
-    mountYouTubePlayer(track.youtubeId, startAtSec || 0);
+    mountYouTubePlayer(track.youtubeId, startAtSec || 0, { startMuted: !!opts.prewarmMuted });
 
     clearInterval(state.player.timer);
     state.player.timer = setInterval(() => {
       if (state.player.mode === 'youtube' && state.ytPlayer && typeof state.ytPlayer.getCurrentTime === 'function') {
-        if (state.player.playing) {
+        if (state.player.playing && !state.player.prewarmMuted) {
           state.player.sec = Math.floor(state.ytPlayer.getCurrentTime() || 0);
           state.player.listenedSec += 0.5;
           checkPlayConsume();
           renderLiveDensity();
+          updateUnmuteFallbackBtn();
         }
       } else if (state.player.mode === 'demo' && state.player.playing) {
         state.player.sec += 0.5;
@@ -1845,11 +2073,14 @@
   }
 
   function closePlayer() {
+    cancelEnvelopeOpening();
     endHold({ triggerBurst: false });
     clearInterval(state.player.timer);
     state.player.playing = false;
     state.player.pendingAutoplay = false;
     state.player.pendingVideo = null;
+    const unmuteBtn = document.getElementById('unmuteFallbackBtn');
+    if (unmuteBtn) unmuteBtn.classList.add('is-hidden');
     window.YugenSound.stopDemoLoop();
     window.YugenVisuals.stopFluid();
     destroyYouTubePlayer();
@@ -2165,6 +2396,9 @@
   window.addEventListener('blur', () => endHold({ triggerBurst: false }));
 
   function switchTab(tabName) {
+    if (state.isOpeningEnvelope) {
+      closePlayer();
+    }
     state.tab = tabName;
     document.querySelectorAll('.nav-btn').forEach((b) => b.classList.toggle('active', b.dataset.tab === state.tab));
     document.querySelectorAll('.view-section').forEach((v) => v.classList.toggle('active', v.id === 'view-' + state.tab));
@@ -2255,6 +2489,18 @@
     }
     if (action === 'close-player') { closePlayer(); return; }
     if (action === 'finish-card') { finishAndSaveCard(); return; }
+    if (action === 'unmute-player') {
+      if (state.ytPlayer) {
+        try {
+          if (typeof state.ytPlayer.unMute === 'function') state.ytPlayer.unMute();
+          if (typeof state.ytPlayer.setVolume === 'function') state.ytPlayer.setVolume(100);
+          if (typeof state.ytPlayer.playVideo === 'function') state.ytPlayer.playVideo();
+        } catch (_) {}
+      }
+      const btn = document.getElementById('unmuteFallbackBtn');
+      if (btn) btn.classList.add('is-hidden');
+      return;
+    }
     if (action === 'toggle-mv-size') {
       state.player.mvExpanded = !state.player.mvExpanded;
       applyMvSizeUI();
@@ -2272,7 +2518,10 @@
       return;
     }
     if (action === 'toggle-player-mode') {
+      cancelEnvelopeOpening();
       endHold({ triggerBurst: false });
+      const unmuteBtn = document.getElementById('unmuteFallbackBtn');
+      if (unmuteBtn) unmuteBtn.classList.add('is-hidden');
       if (state.player.mode === 'youtube') {
         state.player.mode = 'demo';
         destroyYouTubePlayer();
@@ -2288,7 +2537,7 @@
         state.player.sec = 0;
         state.player.playing = false;
         state.player.hasStartedPlaying = false;
-        mountYouTubePlayer(state.player.track.youtubeId, 0);
+        mountYouTubePlayer(state.player.track.youtubeId, 0, { startMuted: false });
         target.textContent = 'デモ音源へ切替';
       }
       applyMvSizeUI();
