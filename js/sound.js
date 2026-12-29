@@ -4,6 +4,7 @@ window.YugenSound = (function () {
   let delayNode = null;
   let demoTimer = null;
   let kizamuSacred = true;
+  let userInteracted = false;
 
   // MP3効果音のプリロード（近未来テーマ用）
   const mp3Bank = {
@@ -61,6 +62,7 @@ window.YugenSound = (function () {
 
   // スマホブラウザ対策：最初のタップで確実にAudioContextをアンロック
   function unlockAudio() {
+    userInteracted = true;
     const ac = ensureCtx();
     if (!ac) return;
     try {
@@ -73,6 +75,7 @@ window.YugenSound = (function () {
   }
   window.addEventListener('pointerdown', unlockAudio, { once: true, passive: true });
   window.addEventListener('touchstart', unlockAudio, { once: true, passive: true });
+  window.addEventListener('keydown', unlockAudio, { once: true, passive: true });
 
   function playTone(freq, startOffset, dur, type, vol, toDelay) {
     const ac = ensureCtx();
@@ -106,6 +109,7 @@ window.YugenSound = (function () {
   }
 
   function playEnvelopeCharge(theme) {
+    userInteracted = true;
     const ac = ensureCtx();
     if (!ac) return;
     if (theme === 'futuristic') {
@@ -130,6 +134,7 @@ window.YugenSound = (function () {
   }
 
   function playEnvelopeOpen(theme) {
+    userInteracted = true;
     if (theme === 'futuristic') {
       if (playMp3('futuristicOpen')) return;
     }
@@ -143,6 +148,7 @@ window.YugenSound = (function () {
   }
 
   function playEnvelopeClose(theme) {
+    userInteracted = true;
     if (theme === 'futuristic') {
       if (playMp3('futuristicClose')) return;
     }
@@ -156,13 +162,55 @@ window.YugenSound = (function () {
   }
 
   function playKizamu() {
+    userInteracted = true;
     if (!kizamuSacred) return;
     const scale = [1046.5, 1174.66, 1318.51, 1567.98, 1760.0, 2093.0];
     const freq = scale[Math.floor(Math.random() * scale.length)];
     playTone(freq, 0, 0.45, 'sine', 0.08, true);
   }
 
+  function playKizamuHoldTick(step) {
+    if (!kizamuSacred || !userInteracted) return;
+    const scale = [523.25, 587.33, 659.25, 783.99, 880.0, 1046.5];
+    const freq = scale[(step || 0) % scale.length];
+    playTone(freq, 0, 0.22, 'sine', 0.048, true);
+  }
+
+  function playKizamuHoldRelease() {
+    if (!kizamuSacred || !userInteracted) return;
+    playTone(783.99, 0, 0.36, 'sine', 0.075, true);
+    playTone(1174.66, 0.045, 0.52, 'sine', 0.085, true);
+    playTone(1567.98, 0.09, 0.62, 'triangle', 0.055, true);
+  }
+
+  // 感性カード保存時の控えめな「刻印スタンプ音」（効果音OFF時は無音・ユーザー操作後のみ発音）
+  function playStampSound() {
+    if (!kizamuSacred || !userInteracted) return;
+    const ac = ensureCtx();
+    if (!ac) return;
+
+    const now = ac.currentTime;
+    // 1. 封蝋・刻印を押す低い減衰音
+    const thudOsc = ac.createOscillator();
+    const thudGain = ac.createGain();
+    thudOsc.type = 'sine';
+    thudOsc.frequency.setValueAtTime(142, now);
+    thudOsc.frequency.exponentialRampToValueAtTime(54, now + 0.14);
+    thudGain.gain.setValueAtTime(0.001, now);
+    thudGain.gain.linearRampToValueAtTime(0.16, now + 0.012);
+    thudGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.19);
+    thudOsc.connect(thudGain);
+    thudGain.connect(master);
+    thudOsc.start(now);
+    thudOsc.stop(now + 0.22);
+
+    // 2. 箔押しが定着する繊細な高音残響
+    playTone(1046.5, 0.04, 0.55, 'sine', 0.055, true);
+    playTone(1567.98, 0.09, 0.72, 'triangle', 0.045, true);
+  }
+
   function startDemoLoop() {
+    userInteracted = true;
     stopDemoLoop();
     const chords = [
       [220.0, 261.63, 329.63, 392.0],
@@ -192,6 +240,9 @@ window.YugenSound = (function () {
     playEnvelopeOpen,
     playEnvelopeClose,
     playKizamu,
+    playKizamuHoldTick,
+    playKizamuHoldRelease,
+    playStampSound,
     startDemoLoop,
     stopDemoLoop,
     setKizamuSacred(flag) { kizamuSacred = !!flag; },

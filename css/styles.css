@@ -1301,3 +1301,415 @@ body.mode-creator .btn-primary-full {
   opacity: 0.55;
   cursor: not-allowed;
 }
+
+/* =========================================================
+   Phase 1 UX: Touch Guards, Hold Aura, Compact MV, Blind & Stamp
+   ========================================================= */
+.player-modal {
+  overscroll-behavior-y: contain;
+}
+
+.player-top-right {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.yt-frame {
+  transition: max-width 0.26s cubic-bezier(0.22, 1, 0.36, 1);
+}
+.yt-frame.active.is-compact {
+  width: 100%;
+  max-width: 264px;
+  min-height: 148px;
+  margin: 0 auto 8px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.35);
+}
+.yt-frame.active.is-expanded {
+  width: 100%;
+  max-width: 100%;
+  margin: 0 0 8px;
+}
+
+.player-meta-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+.player-meta-titles {
+  min-width: 0;
+  flex: 1;
+}
+.player-meta-titles .player-track-sub {
+  margin-bottom: 0;
+}
+.player-track-title.is-blind {
+  letter-spacing: 0.06em;
+  color: rgba(255, 245, 224, 0.9);
+}
+.reveal-fade-in {
+  animation: blindRevealFade 0.55s ease forwards;
+}
+@keyframes blindRevealFade {
+  from { opacity: 0; transform: translateY(4px); filter: blur(3px); }
+  to { opacity: 1; transform: translateY(0); filter: blur(0); }
+}
+
+.blind-reveal-btn {
+  flex-shrink: 0;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  background: rgba(255, 255, 255, 0.06);
+  color: rgba(255, 255, 255, 0.72);
+  font-size: 0.65rem;
+  font-weight: 700;
+  padding: 4px 8px;
+  border-radius: 999px;
+  cursor: pointer;
+  transition: background 0.18s ease, color 0.18s ease;
+}
+.blind-reveal-btn:active {
+  transform: scale(0.95);
+}
+.blind-reveal-btn.is-hidden {
+  display: none;
+}
+
+.live-peaks-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-top: 6px;
+  min-height: 0;
+}
+.live-peaks-row:empty {
+  display: none;
+}
+.live-peak-pill {
+  font-size: 0.64rem;
+  font-weight: 700;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: rgba(245, 198, 108, 0.14);
+  border: 1px solid rgba(245, 198, 108, 0.34);
+  color: #FCE2A6;
+}
+
+/* Fluid Tap Zone: Strict Touch Guard & Tactile States */
+.kizamu-zone {
+  touch-action: manipulation;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+  overscroll-behavior-y: contain;
+  transition: border-color 0.18s ease, box-shadow 0.2s ease, background 0.2s ease, transform 0.12s ease;
+}
+.kizamu-zone.tap-flash {
+  border-color: rgba(245, 198, 108, 0.78);
+  box-shadow: inset 0 0 38px rgba(245, 198, 108, 0.24), 0 0 22px rgba(245, 198, 108, 0.25);
+  background: radial-gradient(circle at center, rgba(255, 226, 158, 0.16), transparent 72%);
+}
+.kizamu-zone.is-holding {
+  border-color: rgba(255, 212, 122, 0.92);
+  box-shadow: inset 0 0 54px rgba(255, 192, 82, 0.32), 0 0 34px rgba(255, 184, 68, 0.38);
+  background: radial-gradient(circle at center, rgba(255, 200, 96, 0.22), rgba(245, 150, 50, 0.05) 75%);
+}
+.kizamu-zone.hold-release-flash {
+  border-color: #FFF2CC;
+  box-shadow: inset 0 0 64px rgba(255, 232, 170, 0.42), 0 0 42px rgba(245, 198, 108, 0.55);
+}
+
+/* Hold Convergence Aura & Release Burst */
+.hold-aura {
+  position: absolute;
+  width: 96px;
+  height: 96px;
+  border-radius: 50%;
+  transform: translate(-50%, -50%) scale(0.85);
+  pointer-events: none;
+  background: radial-gradient(circle, rgba(255, 244, 210, 0.85) 0%, rgba(255, 194, 88, 0.45) 45%, rgba(245, 146, 48, 0) 72%);
+  box-shadow: 0 0 28px rgba(255, 196, 92, 0.72), inset 0 0 18px rgba(255, 255, 255, 0.75);
+  border: 1.5px solid rgba(255, 232, 172, 0.85);
+  transition: transform 0.16s ease, opacity 0.16s ease;
+  z-index: 3;
+}
+.hold-aura.tick-pulse {
+  transform: translate(-50%, -50%) scale(1.18);
+}
+
+.hold-burst-ring {
+  position: absolute;
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  border: 3px solid #FFE8AE;
+  box-shadow: 0 0 28px rgba(255, 216, 128, 0.9), inset 0 0 16px rgba(255, 244, 210, 0.7);
+  transform: translate(-50%, -50%) scale(0.5);
+  pointer-events: none;
+  z-index: 4;
+  animation: holdBurstAnim 0.65s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+@keyframes holdBurstAnim {
+  to {
+    transform: translate(-50%, -50%) scale(6.4);
+    opacity: 0;
+  }
+}
+
+/* Corner Undo Button inside Kizamu Zone */
+.kizamu-undo-btn {
+  position: absolute;
+  right: 10px;
+  bottom: 10px;
+  z-index: 6;
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  background: rgba(12, 18, 28, 0.72);
+  color: rgba(255, 255, 255, 0.85);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  font-size: 0.68rem;
+  font-weight: 700;
+  padding: 5px 10px;
+  border-radius: 999px;
+  cursor: pointer;
+  transition: opacity 0.2s ease, transform 0.12s ease;
+}
+.kizamu-undo-btn:active {
+  transform: scale(0.94);
+}
+.kizamu-undo-btn.is-empty,
+.kizamu-undo-btn:disabled {
+  opacity: 0;
+  pointer-events: none;
+}
+
+/* Blind Envelope Silhouette & Front Layout */
+.env-blind-body {
+  position: relative;
+  z-index: 2;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  gap: 8px;
+  width: 100%;
+  height: 100%;
+}
+.env-silhouette {
+  width: 100%;
+  height: 44px;
+  border-radius: 10px;
+  padding: 4px 6px;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  overflow: hidden;
+  pointer-events: none;
+}
+body.theme-cute .env-silhouette {
+  background: rgba(232, 90, 153, 0.08);
+  border-color: rgba(232, 90, 153, 0.2);
+}
+.env-silhouette svg {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+.env-tag-pill {
+  display: inline-flex;
+  align-items: center;
+  font-size: 0.66rem;
+  font-weight: 700;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.14);
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  margin-top: 4px;
+}
+body.theme-cute .env-tag-pill {
+  background: rgba(255, 255, 255, 0.72);
+  border-color: rgba(232, 90, 153, 0.3);
+  color: #8E2C59;
+}
+.env-revealed-line {
+  font-size: 0.76rem;
+  font-weight: 800;
+  margin-top: 2px;
+  opacity: 0.95;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* =========================================================
+   Kansei Card Stamping / Emboss / Foil-Press Peak-End Modal
+   ========================================================= */
+.stamp-sheet {
+  padding: 18px 16px;
+  max-width: 410px;
+}
+.stamp-card {
+  position: relative;
+  overflow: hidden;
+  border-radius: 18px;
+  padding: 16px;
+  background: var(--surface);
+  border: 1.5px solid var(--accent);
+  box-shadow: 0 14px 34px rgba(0, 0, 0, 0.24), inset 0 1px 0 rgba(255, 255, 255, 0.22);
+  margin-bottom: 14px;
+}
+.stamp-card::after {
+  content: "";
+  position: absolute;
+  inset: -20% -60%;
+  background: linear-gradient(115deg, transparent 36%, rgba(255, 240, 198, 0.34) 50%, transparent 64%);
+  transform: translateX(-100%);
+  pointer-events: none;
+  animation: foilSheen 1.15s 0.28s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+@keyframes foilSheen {
+  to { transform: translateX(100%); }
+}
+
+.stamp-seal-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+.stamp-seal {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 0.68rem;
+  font-weight: 900;
+  letter-spacing: 0.08em;
+  padding: 4px 10px;
+  border-radius: 999px;
+  color: #24180B;
+  background: linear-gradient(135deg, #FCE3A1, #D49C42);
+  box-shadow: 0 4px 14px rgba(212, 156, 66, 0.45), inset 0 1px 1px rgba(255, 255, 255, 0.65);
+  animation: stampPress 0.5s cubic-bezier(0.2, 1.35, 0.4, 1) forwards;
+}
+@keyframes stampPress {
+  0% { opacity: 0; transform: scale(1.85) rotate(-10deg); }
+  70% { opacity: 1; transform: scale(0.94) rotate(2deg); }
+  100% { opacity: 1; transform: scale(1) rotate(0deg); }
+}
+
+.stamp-reveal-meta {
+  opacity: 0;
+  animation: blindRevealFade 0.65s 0.28s ease forwards;
+}
+.stamp-reveal-title {
+  margin: 0 0 2px;
+  font-size: 1.06rem;
+  font-weight: 900;
+  line-height: 1.3;
+}
+.stamp-reveal-artist {
+  font-size: 0.78rem;
+  color: var(--text-sub);
+  font-weight: 700;
+}
+
+.stamp-wave-wrap {
+  position: relative;
+  margin: 12px 0 8px;
+  padding: 10px 8px 5px;
+  border-radius: 12px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  box-shadow: inset 0 2px 6px rgba(0, 0, 0, 0.14), inset 0 -1px 0 rgba(255, 255, 255, 0.18);
+  overflow: hidden;
+}
+.stamp-wave-wrap svg {
+  width: 100%;
+  height: 78px;
+  display: block;
+  clip-path: inset(0 100% 0 0);
+  animation: waveBurnIn 0.85s 0.15s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+@keyframes waveBurnIn {
+  to { clip-path: inset(0 0 0 0); }
+}
+
+.stamp-stats-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 0.74rem;
+  color: var(--text-sub);
+  font-weight: 700;
+}
+
+/* Client-Side Card Textures (Slot & Time-of-Day, zero Firestore schema changes) */
+.kansei-card.card-tex-main,
+.stamp-card.card-tex-main {
+  border-color: rgba(200, 138, 59, 0.48);
+  background-image: linear-gradient(155deg, rgba(245, 198, 108, 0.08), transparent 52%);
+}
+.kansei-card.card-tex-sub,
+.stamp-card.card-tex-sub {
+  border-color: rgba(56, 163, 132, 0.44);
+  background-image: linear-gradient(155deg, rgba(56, 163, 132, 0.09), transparent 54%);
+}
+.kansei-card.card-tex-spice,
+.stamp-card.card-tex-spice {
+  border-color: rgba(192, 108, 224, 0.52);
+  background-image:
+    linear-gradient(135deg, rgba(232, 121, 249, 0.11), rgba(245, 198, 108, 0.08) 48%, transparent 78%);
+}
+.kansei-card.card-tex-midnight,
+.stamp-card.card-tex-midnight {
+  box-shadow: var(--shadow), inset 0 0 0 1px rgba(130, 164, 255, 0.24);
+  background-image:
+    radial-gradient(circle at 88% 14%, rgba(138, 174, 255, 0.16), transparent 44%),
+    linear-gradient(160deg, rgba(24, 34, 68, 0.12), transparent 62%);
+}
+body.theme-futuristic .kansei-card.card-tex-midnight,
+body.theme-futuristic .stamp-card.card-tex-midnight {
+  background-image:
+    radial-gradient(circle at 88% 14%, rgba(34, 211, 238, 0.2), transparent 46%),
+    linear-gradient(160deg, rgba(16, 26, 56, 0.65), transparent 65%);
+}
+.card-tex-chip {
+  display: inline-flex;
+  align-items: center;
+  font-size: 0.62rem;
+  font-weight: 700;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: var(--surface-2);
+  color: var(--text-sub);
+  border: 1px solid var(--border);
+  margin-left: 4px;
+}
+
+/* Reduced Motion Accessibility */
+@media (prefers-reduced-motion: reduce) {
+  .envelope-wrapper.is-charging .envelope-stage,
+  .envelope-wrapper.is-spinning .env-vinyl,
+  .stamp-card::after,
+  .stamp-seal,
+  .stamp-reveal-meta,
+  .reveal-fade-in {
+    animation: none !important;
+    opacity: 1 !important;
+    transform: none !important;
+    filter: none !important;
+  }
+  .stamp-wave-wrap svg {
+    animation: none !important;
+    clip-path: none !important;
+  }
+  .tap-ripple,
+  .hold-burst-ring {
+    animation-duration: 0.18s !important;
+  }
+  .kizamu-zone.tap-flash,
+  .kizamu-zone.hold-release-flash {
+    box-shadow: inset 0 0 0 2px rgba(245, 198, 108, 0.72) !important;
+  }
+}

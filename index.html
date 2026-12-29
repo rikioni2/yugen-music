@@ -26,7 +26,7 @@
         </div>
       </div>
       <div class="header-meta-row">
-        <div id="countdownPill" class="countdown-pill">次回 21:00 まで --:--:--</div>
+        <div id="countdownPill" class="countdown-pill" aria-live="off">次の封筒まで あと --:--:--</div>
         <div id="syncStatusPill" class="sync-pill">ゲスト（ローカル保存）</div>
       </div>
       <div class="theme-switcher">
@@ -41,7 +41,7 @@
       <section id="view-home" class="view-section active">
         <div class="section-intro">
           <h2>今日の3通が届いています</h2>
-          <p>封筒をタップして開封し、心が動いた瞬間に「刻む」ボタンを連打してください。</p>
+          <p>封印をタップすると曲名を伏せたまま再生が始まります。心が動いた瞬間を連打・長押しで刻んでください。</p>
         </div>
 
         <div class="influence-card">
@@ -111,27 +111,37 @@
     <div class="player-ui">
       <div class="player-top">
         <button class="pill-dark" data-action="close-player">← 閉じる</button>
-        <button id="modeToggleBtn" class="pill-dark" data-action="toggle-player-mode">デモ音源へ切替</button>
+        <div class="player-top-right">
+          <button id="mvSizeToggleBtn" class="pill-dark" data-action="toggle-mv-size">MVを拡大</button>
+          <button id="modeToggleBtn" class="pill-dark" data-action="toggle-player-mode">デモ音源へ切替</button>
+        </div>
       </div>
 
       <div class="media-box">
-        <div id="ytPlayerHost" class="yt-frame"></div>
-        <h3 id="playerTitle" class="player-track-title">Track Title</h3>
-        <p id="playerSub" class="player-track-sub">Artist ・ Genre</p>
+        <div id="ytPlayerHost" class="yt-frame is-compact"></div>
+        <div class="player-meta-head">
+          <div class="player-meta-titles">
+            <h3 id="playerTitle" class="player-track-title">Track Title</h3>
+            <p id="playerSub" class="player-track-sub">Artist ・ Genre</p>
+          </div>
+          <button type="button" id="revealToggleBtn" class="blind-reveal-btn" data-action="toggle-reveal-meta">曲名を表示する</button>
+        </div>
         <div id="densityWrap" class="density-wrap"></div>
         <div class="time-row">
           <span id="timeNow">0:00</span>
           <span id="kizamuCounter">0 回刻みました</span>
           <span id="timeTotal">1:00</span>
         </div>
+        <div id="livePeaksRow" class="live-peaks-row"></div>
       </div>
 
-      <div id="kizamuZone" class="kizamu-zone" data-action="kizamu">
+      <div id="kizamuZone" class="kizamu-zone">
         <div id="kizamuHint" class="kizamu-hint">
           <span class="kizamu-hint-ico">✦</span>
-          <span>このエリアをどこでも連打して刻む</span>
+          <span>短タップで刻む ／ 長押しで熱を溜める</span>
           <small>指先に合わせて流体が反応します</small>
         </div>
+        <button type="button" id="kizamuUndoBtn" class="kizamu-undo-btn is-empty" data-action="undo-kizamu" disabled aria-label="直前1操作を取り消す">↩ 1操作戻す</button>
       </div>
 
       <div class="player-controls">
@@ -139,6 +149,11 @@
         <button class="pill-dark" data-action="finish-card">カードに保存して終了</button>
       </div>
     </div>
+  </div>
+
+  <!-- Kansei Card Stamp / Emboss Reveal Modal -->
+  <div id="stampModal" class="overlay-modal stamp-modal" aria-hidden="true">
+    <div id="stampModalBody" class="overlay-sheet stamp-sheet"></div>
   </div>
 
   <!-- Cloud Save Prompt Modal (for Guest Listeners) -->

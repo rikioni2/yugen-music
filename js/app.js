@@ -2,6 +2,9 @@
   const DB = window.YugenDB;
   const MAX_BOOST = (DB && DB.MAX_BOOST) || 20;
   const MAX_TAGS = (DB && DB.MAX_TAGS) || 3;
+  const MAX_TAPS = 1000; // firestore.rules の taps.size() <= 1000 制約と完全一致
+  const HOLD_THRESHOLD_MS = 250;
+  const HOLD_TICK_MS = 250;
   const GENRE_TAGS = (DB && DB.GENRE_TAGS) || [
     'Electronic', 'Rock', 'Lo-Fi', 'Ambient', 'Acoustic', 'Experimental', 'J-Pop', 'IDM'
   ];
@@ -16,8 +19,7 @@
     theme: 'calm',
     influence: 'balanced',
     dailyTracks: JSON.parse(JSON.stringify(window.YUGEN_DATA.dailyTracks)),
-    openEnvelopes: {},
-    animatingEnvelopes: {},
+    revealedTracks: {},
     savedCards: DB ? DB.getLocalCards() : JSON.parse(JSON.stringify(window.YUGEN_DATA.initialSavedCards)),
     cardsLoading: false,
     user: null,
@@ -44,10 +46,17 @@
     },
     ytApiReady: false,
     ytPlayer: null,
+    ytPlayerReady: false,
     player: {
       track: null,
       mode: 'youtube',
+      mvExpanded: false,
+      blindMode: false,
+      revealed: false,
       playing: false,
+      hasStartedPlaying: false,
+      pendingAutoplay: false,
+      pendingVideo: null,
       sec: 0,
       duration: 60,
       listenedSec: 0,
@@ -55,13 +64,31 @@
       saved: false,
       timer: null,
       taps: [],
+      undoStack: [],
       density: new Array(DENSITY_BINS).fill(0),
-      startAtSec: 0
+      startAtSec: 0,
+      hold: {
+        pointerDown: false,
+        pointerId: null,
+        active: false,
+        detectTimer: null,
+        tickTimer: null,
+        x: 0,
+        y: 0,
+        tickCount: 0,
+        opRef: null,
+        auraEl: null
+      }
     }
   };
 
   window.onYouTubeIframeAPIReady = function () {
     state.ytApiReady = true;
+    if (state.player.pendingVideo && state.player.mode === 'youtube') {
+      const pv = state.player.pendingVideo;
+      state.player.pendingVideo = null;
+      mountYouTubePlayer(pv.videoId, pv.startSec);
+    }
   };
   if (window.YT && window.YT.Player) {
     state.ytApiReady = true;
@@ -85,6 +112,12 @@
       .replace(/'/g, '&#39;');
   }
 
+  function vibrateSafe(pattern) {
+    if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+      try { navigator.vibrate(pattern); } catch (_) {}
+    }
+  }
+
   function extractYouTubeId(urlOrId) {
     if (DB && typeof DB.extractYouTubeId === 'function') {
       return DB.extractYouTubeId(urlOrId);
@@ -104,6 +137,15 @@
     return '';
   }
 
+  function getPrimaryTag(track) {
+    if (!track) return 'Music';
+    if (Array.isArray(track.tags) && track.tags.length > 0 && track.tags[0]) {
+      return track.tags[0];
+    }
+    const raw = String(track.genre || 'Music').split('/')[0].trim();
+    return raw || 'Music';
+  }
+
   let toastTimer = null;
   function showToast(msg) {
     const el = document.getElementById('toast');
@@ -112,6 +154,111 @@
     el.classList.add('show');
     clearTimeout(toastTimer);
     toastTimer = setTimeout(() => el.classList.remove('show'), 2800);
+  }
+
+  /* ---- Client-side Card Texture Classifier (no Firestore schema changes) ---- */
+  function getJstHourFromCard(card) {
+    if (card && typeof card.createdAtMs === 'number' && card.createdAtMs > 0) {
+      const d = new Date(card.createdAtMs + 9 * 3600 * 1000);
+      return d.getUTCHours();
+    }
+    if (card && typeof card.date === 'string') {
+      const m = card.date.match(/(\d{1,2}):(\d{2})/);
+      if (m) return Number(m[1]);
+    }
+    const nowJst = new Date(Date.now() + 9 * 3600 * 1000);
+    return nowJst.getUTCHours();
+  }
+
+  function getCardTextureMeta(card, explicitSlot) {
+    const classes = [];
+    const chips = [];
+
+    let slot = explicitSlot || '';
+    if (!slot && card && card.trackId) {
+      const matched = state.dailyTracks.find((dt) => dt.id === card.trackId);
+      if (matched) slot = matched.slot;
+    }
+    if (!slot && card && card.trackId) {
+      if (card.trackId.includes('spice')) slot = 'スパイス枠';
+      else if (card.trackId.includes('sub')) slot = 'サブ枠';
+      else if (card.trackId.includes('main')) slot = 'メイン枠';
+    }
+
+    if (slot === 'スパイス枠') {
+      classes.push('card-tex-spice');
+      chips.push('✦ スパイス枠');
+    } else if (slot === 'サブ枠') {
+      classes.push('card-tex-sub');
+      chips.push('★ サブ枠');
+    } else if (slot === 'メイン枠') {
+      classes.push('card-tex-main');
+      chips.push('♪ メイン枠');
+    }
+
+    const jstHour = getJstHourFromCard(card);
+    if (jstHour >= 21 || jstHour < 4) {
+      classes.push('card-tex-midnight');
+      chips.push('🌙 深夜帯');
+    }
+
+    return {
+      className: classes.join(' '),
+      chipsHtml: chips.map((c) => `<span class="card-tex-chip">${esc(c)}</span>`).join('')
+    };
+  }
+
+  /* ---- Calm Waveform Silhouette for Blind Envelopes ---- */
+  function getEnvelopeSilhouetteBins(track) {
+    if (Array.isArray(track.bins) && track.bins.length >= 4 && track.bins.some((v) => v > 0)) {
+      return track.bins;
+    }
+    if (track.slot === 'スパイス枠') {
+      return [0.4, 0.7, 0.5, 1.3, 0.9, 1.9, 1.2, 2.6, 1.6, 2.9, 2.2, 1.1, 1.7, 3.1, 2.4, 1.4, 0.9, 1.5, 1.1, 0.6];
+    }
+    if (track.slot === 'サブ枠') {
+      return [0.5, 0.8, 1.2, 1.5, 1.3, 1.8, 2.3, 2.6, 2.1, 1.9, 2.4, 2.8, 2.5, 2.0, 1.6, 1.3, 1.0, 0.8, 0.6, 0.5];
+    }
+    return [0.4, 0.6, 0.9, 1.1, 1.5, 1.9, 2.2, 2.7, 3.0, 2.8, 2.4, 2.1, 2.5, 2.9, 2.3, 1.7, 1.3, 0.9, 0.7, 0.5];
+  }
+
+  function buildSilhouetteSvg(bins, id) {
+    const safeBins = Array.isArray(bins) && bins.length >= 2 ? bins : [0.5, 1, 0.5];
+    const W = 280;
+    const H = 36;
+    const padTop = 5;
+    const baseLine = H - 2;
+    const usableH = baseLine - padTop;
+    const n = safeBins.length;
+    const maxVal = Math.max(1, ...safeBins);
+
+    const pts = safeBins.map((v, i) => ({
+      x: (i / Math.max(1, n - 1)) * W,
+      y: baseLine - (v / maxVal) * usableH
+    }));
+
+    let lineD = `M ${pts[0].x.toFixed(1)} ${pts[0].y.toFixed(1)}`;
+    for (let i = 1; i < pts.length; i++) {
+      const prev = pts[i - 1];
+      const curr = pts[i];
+      const midX = ((prev.x + curr.x) / 2).toFixed(1);
+      lineD += ` C ${midX} ${prev.y.toFixed(1)}, ${midX} ${curr.y.toFixed(1)}, ${curr.x.toFixed(1)} ${curr.y.toFixed(1)}`;
+    }
+    const areaD = `${lineD} L ${W} ${baseLine} L 0 ${baseLine} Z`;
+    const gradId = 'sil-' + String(id || 'env').replace(/[^A-Za-z0-9_-]/g, '');
+
+    return `
+      <svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" aria-hidden="true">
+        <defs>
+          <linearGradient id="${gradId}" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stop-color="currentColor" stop-opacity="0.42" />
+            <stop offset="100%" stop-color="currentColor" stop-opacity="0.04" />
+          </linearGradient>
+        </defs>
+        <path d="${areaD}" fill="url(#${gradId})" />
+        <path d="${lineD}" fill="none" stroke="currentColor" stroke-opacity="0.72" stroke-width="1.6" stroke-linecap="round" />
+      </svg>
+    `;
   }
 
   /* ---- Extract TOP 3 Peak Timestamps ---- */
@@ -308,16 +455,80 @@
     }
   }
 
-  function openCloudPromptModal() {
+  function closeCloudPromptModal() {
     const modal = document.getElementById('cloudPromptModal');
     if (modal) {
-      modal.classList.add('open');
-      modal.setAttribute('aria-hidden', 'false');
+      modal.classList.remove('open');
+      modal.setAttribute('aria-hidden', 'true');
     }
   }
 
-  function closeCloudPromptModal() {
-    const modal = document.getElementById('cloudPromptModal');
+  function openStampModal(card, options) {
+    const opts = options || {};
+    const modal = document.getElementById('stampModal');
+    const body = document.getElementById('stampModalBody');
+    if (!modal || !body || !card) return;
+
+    const dur = Math.max(1, card.duration || 60);
+    const tex = getCardTextureMeta(card, opts.slot);
+    const svgHtml = buildDensitySvg(card.bins, {
+      id: 'stamp-' + (card.id || Date.now()),
+      stroke: 'var(--accent)',
+      fillTop: 'var(--primary)',
+      fillBot: 'rgba(200, 138, 59, 0.04)',
+      showPeak: true,
+      peakLabel: `★ ${fmtTime(card.peakSec)} 最高潮`
+    });
+
+    const isGuest = !state.user && DB && DB.isAvailable();
+    const saveStatusText = opts.savedToCloud
+      ? '☁ クラウドに刻印・保存しました'
+      : '📱 この端末に刻印・保存しました';
+
+    const actionHtml = isGuest
+      ? `
+        <button class="btn-primary-full" data-action="cloud-prompt-login">☁ Googleログインしてクラウド保存</button>
+        <button class="btn-ghost-full" data-action="stamp-go-cards">感性カード一覧を見る</button>
+        <button class="btn-ghost-full" data-action="close-stamp-modal">閉じる</button>
+      `
+      : `
+        <button class="btn-primary-full" data-action="stamp-go-cards">感性カード一覧を見る</button>
+        <button class="btn-ghost-full" data-action="close-stamp-modal">閉じる</button>
+      `;
+
+    body.innerHTML = `
+      <div class="stamp-card ${tex.className}">
+        <div class="stamp-seal-row">
+          <span class="stamp-seal">✦ 感性カード刻印</span>
+          <span class="kansei-count">✦ ${card.totalTaps}刻み</span>
+        </div>
+        <div class="stamp-reveal-meta">
+          <h3 class="stamp-reveal-title">${esc(card.title)}</h3>
+          <div class="stamp-reveal-artist">
+            ${esc(card.artist)} ・ ${esc(card.genre)}${tex.chipsHtml}
+          </div>
+        </div>
+        <div class="stamp-wave-wrap">
+          ${svgHtml}
+          ${buildTimeTicksHtml(dur)}
+        </div>
+        <div class="stamp-stats-row">
+          <span>最高潮：${fmtTime(card.peakSec)}</span>
+          <span>${esc(saveStatusText)}</span>
+        </div>
+      </div>
+      <div class="overlay-actions">
+        ${actionHtml}
+      </div>
+    `;
+
+    modal.classList.add('open');
+    modal.setAttribute('aria-hidden', 'false');
+    window.YugenSound.playStampSound();
+  }
+
+  function closeStampModal() {
+    const modal = document.getElementById('stampModal');
     if (modal) {
       modal.classList.remove('open');
       modal.setAttribute('aria-hidden', 'true');
@@ -445,7 +656,6 @@
       const existingPlays = {};
       state.dailyTracks.forEach((t) => { existingPlays[t.id] = t.playsLeft; });
 
-      // Prioritize boosted tracks for Main/Sub, newest track for Spice slot guarantee
       const boosted = publicTracks.filter((t) => t.boosted);
       const newest = publicTracks[0];
       const usedIds = new Set();
@@ -460,11 +670,8 @@
         return null;
       };
 
-      // Slot 2 (index 2): スパイス枠 -> newest registered track
       const spicePick = pickTrack([newest].concat(publicTracks));
-      // Slot 0 (index 0): メイン枠 -> boosted if available
       const mainPick = boosted.length > 0 ? pickTrack(boosted) : null;
-      // Slot 1 (index 1): サブ枠 -> next boosted or public track
       const subPick = publicTracks.length >= 2 ? pickTrack(boosted.concat(publicTracks)) : null;
 
       const mapping = [mainPick, subPick, spicePick];
@@ -483,6 +690,7 @@
           icon: slotDefault.icon,
           title: picked.title,
           artist: picked.artistName,
+          tags: picked.tags || [],
           genre: picked.genre,
           duration: picked.duration || 180,
           playsLeft: typeof existingPlays[picked.id] === 'number' ? existingPlays[picked.id] : 3,
@@ -493,7 +701,6 @@
 
       renderEnvelopes();
     } catch (err) {
-      // Fallback silently to default YUGEN_DATA.dailyTracks if tracks read is restricted or offline
       console.warn('[DailyTracks] Using fallback daily tracks:', err && err.message ? err.message : err);
     }
   }
@@ -600,11 +807,11 @@
 
     renderHeaderAuth();
 
-    // If user just signed in from the guest cloud-save prompt, save the pending card to Firestore
     if (state.pendingCloudCard) {
       const cardToUpload = state.pendingCloudCard;
       state.pendingCloudCard = null;
       closeCloudPromptModal();
+      closeStampModal();
       try {
         await DB.saveKanseiCard(user.uid, cardToUpload);
         showToast('感性カードをクラウドに保存しました！');
@@ -622,7 +829,7 @@
     if (state.tab === 'creator') renderCreator();
   }
 
-  /* ---- Theme & Countdown ---- */
+  /* ---- Theme & Non-Blocking JST 21:00 Countdown ---- */
   function applyTheme() {
     document.body.classList.remove('theme-calm', 'theme-cute', 'theme-futuristic', 'mode-creator');
     document.body.classList.add('theme-' + state.theme);
@@ -633,18 +840,25 @@
     });
   }
 
+  function getNext21JstDiffSeconds() {
+    const jstOffsetMs = 9 * 60 * 60 * 1000;
+    const jstNow = new Date(Date.now() + jstOffsetMs);
+    const targetJst = new Date(jstNow.getTime());
+    targetJst.setUTCHours(21, 0, 0, 0);
+    if (jstNow.getTime() >= targetJst.getTime()) {
+      targetJst.setUTCDate(targetJst.getUTCDate() + 1);
+    }
+    return Math.max(0, Math.floor((targetJst.getTime() - jstNow.getTime()) / 1000));
+  }
+
   function updateCountdown() {
     const el = document.getElementById('countdownPill');
     if (!el) return;
-    const now = new Date();
-    const target = new Date();
-    target.setHours(21, 0, 0, 0);
-    if (now >= target) target.setDate(target.getDate() + 1);
-    const diff = Math.max(0, Math.floor((target - now) / 1000));
+    const diff = getNext21JstDiffSeconds();
     const h = String(Math.floor(diff / 3600)).padStart(2, '0');
     const m = String(Math.floor((diff % 3600) / 60)).padStart(2, '0');
     const s = String(diff % 60).padStart(2, '0');
-    el.textContent = `次回 21:00 まで ${h}:${m}:${s}`;
+    el.textContent = `次の封筒まで あと ${h}:${m}:${s}`;
   }
   setInterval(updateCountdown, 1000);
   updateCountdown();
@@ -655,48 +869,35 @@
     });
   }
 
-  /* ---- Render Home Envelopes ---- */
+  /* ---- Render Blind Home Envelopes (1-Tap Direct Open & Play) ---- */
   function renderEnvelopes() {
     const container = document.getElementById('envelopesList');
     if (!container) return;
+
     container.innerHTML = state.dailyTracks.map((t) => {
-      const isOpen = !!state.openEnvelopes[t.id];
+      const isRevealed = !!state.revealedTracks[t.id];
+      const primaryTag = getPrimaryTag(t);
+      const silhouetteSvg = buildSilhouetteSvg(getEnvelopeSilhouetteBins(t), t.id);
+
       return `
-        <div class="envelope-wrapper ${isOpen ? 'is-open is-spinning' : ''}" id="env-${esc(t.id)}" data-track-id="${esc(t.id)}">
-          <div class="envelope-stage" data-action="toggle-envelope" data-id="${esc(t.id)}">
+        <div class="envelope-wrapper" id="env-${esc(t.id)}" data-track-id="${esc(t.id)}">
+          <div class="envelope-stage" data-action="open-blind-envelope" data-id="${esc(t.id)}">
             <div class="env-back"></div>
-            <span class="cyber-status">${isOpen ? 'UNLOCKED' : 'ENCRYPTED // 21:00'}</span>
-
-            <div class="env-vinyl">
-              <div class="env-vinyl-label">
-                <span>${esc(t.icon)}</span>
-                <span>${esc(t.slot.replace('枠', ''))}</span>
-              </div>
-            </div>
-
-            <div class="env-card" data-action="noop">
-              <div class="env-card-top">
-                <span class="slot-badge">${esc(t.icon)} ${esc(t.slot)}｜${esc(t.slotSub)}</span>
-                <span class="genre-badge">${esc(t.genre)}</span>
-              </div>
-              <h3 class="env-card-title">${esc(t.title)}</h3>
-              <p class="env-card-artist">${esc(t.artist)}</p>
-              <p class="env-card-note">${esc(t.note)}</p>
-              <div class="env-card-foot">
-                <span class="plays-left">残り再生: ${t.playsLeft}回</span>
-                <button class="listen-btn" data-action="open-player" data-id="${esc(t.id)}">
-                  ▶ この曲を聴く
-                </button>
-              </div>
-            </div>
+            <span class="cyber-status">${isRevealed ? 'REVEALED' : 'BLIND // 21:00 JST'}</span>
 
             <div class="env-front">
-              <div class="env-front-meta">
-                <div>
-                  <div class="env-slot-title">${esc(t.icon)} ${esc(t.slot)}｜${esc(t.slotSub)}</div>
-                  <div class="env-slot-sub">${esc(t.genre)} ・ 残り${t.playsLeft}回</div>
+              <div class="env-blind-body">
+                <div class="env-silhouette">${silhouetteSvg}</div>
+                <div class="env-front-meta">
+                  <div style="min-width:0; flex:1;">
+                    <div class="env-slot-title">${esc(t.icon)} ${esc(t.slot)}｜${esc(t.slotSub)}</div>
+                    ${isRevealed
+                      ? `<div class="env-revealed-line">${esc(t.title)} / ${esc(t.artist)}</div>`
+                      : ''}
+                    <span class="env-tag-pill"># ${esc(primaryTag)}</span>
+                  </div>
+                  <span class="env-tap-hint">${isRevealed ? '▶ もう一度聴く' : '封印をタップして聴く'}</span>
                 </div>
-                <span class="env-tap-hint">${isOpen ? 'タップでしまう' : 'タップで開封'}</span>
               </div>
             </div>
 
@@ -708,44 +909,33 @@
     }).join('');
   }
 
-  function handleToggleEnvelope(id) {
-    if (state.animatingEnvelopes[id]) return;
-    const wrapper = document.getElementById('env-' + id);
-    if (!wrapper) return;
-
-    const currentlyOpen = !!state.openEnvelopes[id];
-    if (currentlyOpen) {
-      state.openEnvelopes[id] = false;
-      window.YugenSound.playEnvelopeClose(state.theme);
-      wrapper.classList.remove('is-spinning', 'is-open');
-      renderEnvelopes();
+  function handleEnvelopeDirectOpen(id, evt) {
+    const track = state.dailyTracks.find((t) => t.id === id);
+    if (!track) return;
+    if (track.playsLeft <= 0) {
+      showToast('この曲の本日の再生回数上限に達しました');
       return;
     }
 
-    state.animatingEnvelopes[id] = true;
-    wrapper.classList.add('is-charging');
-    window.YugenSound.playEnvelopeCharge(state.theme);
+    const wrapper = document.getElementById('env-' + id);
+    let cx = evt && evt.clientX ? evt.clientX : window.innerWidth / 2;
+    let cy = evt && evt.clientY ? evt.clientY : window.innerHeight * 0.35;
+    if (wrapper) {
+      const rect = wrapper.getBoundingClientRect();
+      cx = rect.left + rect.width / 2;
+      cy = rect.top + 80;
+    }
 
-    const rect = wrapper.getBoundingClientRect();
-    const cx = rect.left + rect.width / 2;
-    const cy = rect.top + 88;
+    // 1タップのユーザー操作コンテキスト内で効果音・パーティクル・YouTube再生を直接起動
+    window.YugenSound.playEnvelopeOpen(state.theme);
+    window.YugenVisuals.triggerEnvelopeBurst(cx, cy, state.theme);
+    vibrateSafe(15);
 
-    setTimeout(() => {
-      wrapper.classList.remove('is-charging');
-      state.openEnvelopes[id] = true;
-      window.YugenSound.playEnvelopeOpen(state.theme);
-      window.YugenVisuals.triggerEnvelopeBurst(cx, cy, state.theme);
-      wrapper.classList.add('is-open');
-      const statusEl = wrapper.querySelector('.cyber-status');
-      if (statusEl) statusEl.textContent = 'UNLOCKED';
-      const hintEl = wrapper.querySelector('.env-tap-hint');
-      if (hintEl) hintEl.textContent = 'タップでしまう';
-
-      setTimeout(() => {
-        wrapper.classList.add('is-spinning');
-        state.animatingEnvelopes[id] = false;
-      }, 360);
-    }, 440);
+    const shouldBeBlind = !state.revealedTracks[track.id];
+    openPlayerWithTrack(track, 0, {
+      blindMode: shouldBeBlind,
+      fromUserGesture: true
+    });
   }
 
   /* ---- Build TOP3 Peak Chips HTML ---- */
@@ -811,6 +1001,7 @@
     el.innerHTML = state.savedCards.map((c) => {
       const dur = c.duration || 60;
       const ytUrl = `https://www.youtube.com/watch?v=${c.youtubeId}`;
+      const tex = getCardTextureMeta(c);
       const svgHtml = buildDensitySvg(c.bins, {
         id: c.id,
         stroke: 'var(--accent)',
@@ -827,11 +1018,11 @@
       });
       const sourceLabel = c.source === 'cloud' ? ' ・ ☁ クラウド' : (c.source === 'local' ? ' ・ 端末保存' : '');
       return `
-        <article class="kansei-card">
+        <article class="kansei-card ${tex.className}">
           <div class="kansei-head">
             <div>
               <h3 class="kansei-title">${esc(c.title)}</h3>
-              <div class="kansei-meta">${esc(c.artist)} ・ ${esc(c.genre)} ・ ${esc(c.date)}${sourceLabel}</div>
+              <div class="kansei-meta">${esc(c.artist)} ・ ${esc(c.genre)} ・ ${esc(c.date)}${sourceLabel}${tex.chipsHtml}</div>
             </div>
             <span class="kansei-count">✦ ${c.totalTaps}刻み</span>
           </div>
@@ -908,7 +1099,6 @@
       </div>
     `;
 
-    // Tag Picker state
     const totalSelectedTags = state.creatorForm.selectedGenres.length + state.creatorForm.selectedMoods.length;
     const atTagLimit = totalSelectedTags >= MAX_TAGS;
 
@@ -934,7 +1124,6 @@
       `;
     }).join('');
 
-    // YouTube URL validation preview
     const urlVal = state.creatorForm.youtubeUrl.trim();
     const detectedYtId = extractYouTubeId(urlVal);
     let ytHintClass = '';
@@ -1110,8 +1299,10 @@
     `;
   }
 
-  /* ---- YouTube IFrame Player API Helpers ---- */
+  /* ---- YouTube IFrame Player API Helpers (Direct 1-Tap Play + onReady Fallback) ---- */
   function destroyYouTubePlayer() {
+    state.ytPlayerReady = false;
+    state.player.pendingVideo = null;
     if (state.ytPlayer) {
       try { state.ytPlayer.destroy(); } catch (_) {}
       state.ytPlayer = null;
@@ -1123,23 +1314,54 @@
     }
   }
 
+  function applyMvSizeUI() {
+    const host = document.getElementById('ytPlayerHost');
+    const btn = document.getElementById('mvSizeToggleBtn');
+    if (host) {
+      host.classList.toggle('is-compact', !state.player.mvExpanded);
+      host.classList.toggle('is-expanded', !!state.player.mvExpanded);
+    }
+    if (btn) {
+      btn.style.display = state.player.mode === 'youtube' ? '' : 'none';
+      btn.textContent = state.player.mvExpanded ? 'コンパクト表示' : 'MVを拡大';
+    }
+  }
+
   function mountYouTubePlayer(videoId, startSec) {
-    destroyYouTubePlayer();
     const host = document.getElementById('ytPlayerHost');
     if (!host) return;
     host.classList.add('active');
+    applyMvSizeUI();
 
+    const seekStart = Math.max(0, Math.floor(startSec || 0));
+    state.player.pendingAutoplay = true;
+
+    // 既存プレイヤーが生きていればユーザー操作イベント内で直接 loadVideoById + playVideo を呼ぶ
+    if (state.ytPlayer && state.ytPlayerReady && typeof state.ytPlayer.loadVideoById === 'function') {
+      try {
+        state.ytPlayer.loadVideoById({ videoId, startSeconds: seekStart });
+        state.ytPlayer.playVideo();
+        return;
+      } catch (_) {
+        destroyYouTubePlayer();
+      }
+    } else if (state.ytPlayer) {
+      destroyYouTubePlayer();
+    }
+
+    host.classList.add('active');
     const inner = document.createElement('div');
     inner.id = 'ytPlayerInner';
+    host.innerHTML = '';
     host.appendChild(inner);
 
     if (!state.ytApiReady || !window.YT || !window.YT.Player) {
-      showToast('YouTubeプレイヤーを読み込み中です…');
+      state.player.pendingVideo = { videoId, startSec: seekStart };
+      showToast('YouTubeプレイヤーの準備ができ次第再生を開始します…');
       return;
     }
 
-    const seekStart = Math.max(0, Math.floor(startSec || 0));
-
+    state.ytPlayerReady = false;
     state.ytPlayer = new window.YT.Player('ytPlayerInner', {
       width: '100%',
       height: '100%',
@@ -1153,32 +1375,88 @@
       },
       events: {
         onReady: (ev) => {
+          state.ytPlayerReady = true;
           const dur = ev.target.getDuration();
           if (dur && dur > 0) state.player.duration = Math.floor(dur);
           if (seekStart > 0) {
             try { ev.target.seekTo(seekStart, true); } catch (_) {}
           }
           renderLiveDensity();
-          try { ev.target.playVideo(); } catch (_) {}
+          if (state.player.pendingAutoplay) {
+            state.player.pendingAutoplay = false;
+            try { ev.target.playVideo(); } catch (_) {}
+          }
         },
         onStateChange: (ev) => {
           if (ev.data === window.YT.PlayerState.PLAYING) {
             state.player.playing = true;
+            state.player.hasStartedPlaying = true;
             const dur = ev.target.getDuration();
             if (dur && dur > 0) state.player.duration = Math.floor(dur);
           } else if (ev.data === window.YT.PlayerState.PAUSED) {
             state.player.playing = false;
+            endHold({ triggerBurst: false });
           } else if (ev.data === window.YT.PlayerState.ENDED) {
             state.player.playing = false;
+            endHold({ triggerBurst: false });
             finishAndSaveCard();
           }
         }
       }
     });
+
+    // 準備済み直後ならユーザー操作内で直接 playVideo() も試行
+    if (state.ytPlayer && typeof state.ytPlayer.playVideo === 'function') {
+      try { state.ytPlayer.playVideo(); } catch (_) {}
+    }
+  }
+
+  /* ---- Player Blind Metadata Rendering ---- */
+  function renderPlayerMeta(animateReveal) {
+    const t = state.player.track;
+    if (!t) return;
+    const titleEl = document.getElementById('playerTitle');
+    const subEl = document.getElementById('playerSub');
+    const revBtn = document.getElementById('revealToggleBtn');
+
+    const isBlindHidden = state.player.blindMode && !state.player.revealed;
+
+    if (titleEl) {
+      titleEl.classList.toggle('is-blind', isBlindHidden);
+      titleEl.textContent = isBlindHidden
+        ? `「${t.slot || 'ブラインド'}」の1曲`
+        : t.title;
+      if (animateReveal && !isBlindHidden) {
+        titleEl.classList.remove('reveal-fade-in');
+        void titleEl.offsetWidth;
+        titleEl.classList.add('reveal-fade-in');
+      }
+    }
+    if (subEl) {
+      subEl.textContent = isBlindHidden
+        ? `# ${getPrimaryTag(t)} ・ 曲名を伏せて試聴中`
+        : `${t.artist} ・ ${t.genre}`;
+      if (animateReveal && !isBlindHidden) {
+        subEl.classList.remove('reveal-fade-in');
+        void subEl.offsetWidth;
+        subEl.classList.add('reveal-fade-in');
+      }
+    }
+    if (revBtn) {
+      if (!state.player.blindMode) {
+        revBtn.classList.add('is-hidden');
+      } else {
+        revBtn.classList.remove('is-hidden');
+        revBtn.textContent = state.player.revealed ? '曲名を伏せる' : '曲名を表示する';
+      }
+    }
   }
 
   /* ---- Player Modal ---- */
-  function openPlayerWithTrack(track, startAtSec) {
+  function openPlayerWithTrack(track, startAtSec, options) {
+    const opts = options || {};
+    endHold({ triggerBurst: false });
+
     state.player.track = track;
     state.player.sec = startAtSec || 0;
     state.player.duration = track.duration || 60;
@@ -1186,14 +1464,19 @@
     state.player.consumed = !!track.isPreview;
     state.player.saved = false;
     state.player.taps = [];
+    state.player.undoStack = [];
     state.player.density = new Array(DENSITY_BINS).fill(0);
     state.player.playing = false;
+    state.player.hasStartedPlaying = false;
     state.player.mode = 'youtube';
+    state.player.mvExpanded = false;
+    state.player.blindMode = !!opts.blindMode;
+    state.player.revealed = !opts.blindMode;
 
-    document.getElementById('playerTitle').textContent = track.title;
-    document.getElementById('playerSub').textContent = `${track.artist} ・ ${track.genre}`;
     document.getElementById('modeToggleBtn').textContent = 'デモ音源へ切替';
-    document.getElementById('kizamuCounter').textContent = '0 回刻みました';
+    renderPlayerMeta(false);
+    applyMvSizeUI();
+    updateKizamuHud();
 
     const hint = document.getElementById('kizamuHint');
     if (hint) hint.classList.remove('hidden');
@@ -1225,16 +1508,6 @@
     }, 500);
   }
 
-  function openPlayer(trackId) {
-    const track = state.dailyTracks.find((t) => t.id === trackId);
-    if (!track) return;
-    if (track.playsLeft <= 0) {
-      showToast('この曲の本日の再生回数上限に達しました');
-      return;
-    }
-    openPlayerWithTrack(track, 0);
-  }
-
   function checkPlayConsume() {
     const t = state.player.track;
     if (!t || state.player.consumed) return;
@@ -1243,7 +1516,70 @@
       if (typeof t.playsLeft === 'number') {
         t.playsLeft = Math.max(0, t.playsLeft - 1);
         renderEnvelopes();
-        showToast(`再生回数を1回消費しました（残り${t.playsLeft}回）`);
+      }
+    }
+  }
+
+  /* ---- Density Recomputation, Live TOP3 & Undo ---- */
+  function recomputeDensityFromTaps() {
+    const dur = Math.max(1, state.player.duration);
+    const next = new Array(DENSITY_BINS).fill(0);
+    const kernel = [0.22, 1.0, 0.22];
+    state.player.taps.forEach((sec) => {
+      const centerIdx = Math.min(DENSITY_BINS - 1, Math.floor((sec / dur) * DENSITY_BINS));
+      for (let k = -1; k <= 1; k++) {
+        const idx = centerIdx + k;
+        if (idx >= 0 && idx < DENSITY_BINS) {
+          next[idx] += kernel[k + 1];
+        }
+      }
+    });
+    state.player.density = next;
+  }
+
+  function addSingleKizamuPoint(rawSec) {
+    if (state.player.taps.length >= MAX_TAPS) return false;
+    const dur = Math.max(1, Math.floor(state.player.duration || 60));
+    const clampedSec = Math.max(0, Math.min(dur, Math.floor(rawSec || 0)));
+    state.player.taps.push(clampedSec);
+
+    const centerIdx = Math.min(DENSITY_BINS - 1, Math.floor((clampedSec / dur) * DENSITY_BINS));
+    const kernel = [0.22, 1.0, 0.22];
+    for (let k = -1; k <= 1; k++) {
+      const idx = centerIdx + k;
+      if (idx >= 0 && idx < DENSITY_BINS) {
+        state.player.density[idx] += kernel[k + 1];
+      }
+    }
+    return true;
+  }
+
+  function updateKizamuHud() {
+    const count = state.player.taps.length;
+    const counterEl = document.getElementById('kizamuCounter');
+    if (counterEl) {
+      counterEl.textContent = count >= MAX_TAPS
+        ? `${count} 回刻みました（上限）`
+        : `${count} 回刻みました`;
+    }
+
+    const undoBtn = document.getElementById('kizamuUndoBtn');
+    if (undoBtn) {
+      const disabled = count === 0 || state.player.undoStack.length === 0;
+      undoBtn.disabled = disabled;
+      undoBtn.classList.toggle('is-empty', disabled);
+    }
+
+    const peaksRow = document.getElementById('livePeaksRow');
+    if (peaksRow) {
+      if (count === 0) {
+        peaksRow.innerHTML = '';
+      } else {
+        const peaks = extractTopPeaks(state.player.density, state.player.duration, 3);
+        const medals = ['🥇', '🥈', '🥉'];
+        peaksRow.innerHTML = peaks.map((p, i) =>
+          `<span class="live-peak-pill">${medals[i]} ${fmtTime(p.sec)} (${p.taps})</span>`
+        ).join('');
       }
     }
   }
@@ -1272,66 +1608,248 @@
     document.getElementById('timeTotal').textContent = fmtTime(dur);
   }
 
-  function spawnRipple(zone, clientX, clientY) {
-    if (!zone) return;
-    const rect = zone.getBoundingClientRect();
-    const rip = document.createElement('span');
-    rip.className = 'tap-ripple';
-    rip.style.left = (clientX - rect.left) + 'px';
-    rip.style.top = (clientY - rect.top) + 'px';
-    zone.appendChild(rip);
-    setTimeout(() => rip.remove(), 580);
-  }
-
-  function handleKizamuTap(evt) {
-    const t = state.player.track;
-    if (!t) return;
-
-    const hint = document.getElementById('kizamuHint');
-    if (hint) hint.classList.add('hidden');
-
+  function getCurrentPlaybackSec() {
     let currentSec = Math.floor(state.player.sec);
     if (state.player.mode === 'youtube' && state.ytPlayer && typeof state.ytPlayer.getCurrentTime === 'function') {
       currentSec = Math.floor(state.ytPlayer.getCurrentTime() || 0);
       state.player.sec = currentSec;
     }
+    return currentSec;
+  }
 
-    state.player.taps.push(currentSec);
-    document.getElementById('kizamuCounter').textContent = `${state.player.taps.length} 回刻みました`;
-
-    const dur = Math.max(1, state.player.duration);
-    const centerIdx = Math.min(DENSITY_BINS - 1, Math.floor((currentSec / dur) * DENSITY_BINS));
-    const kernel = [0.22, 1.0, 0.22];
-    for (let k = -1; k <= 1; k++) {
-      const idx = centerIdx + k;
-      if (idx >= 0 && idx < DENSITY_BINS) {
-        state.player.density[idx] += kernel[k + 1];
-      }
-    }
-    renderLiveDensity();
-
+  function pulseDensityBox() {
     const wrap = document.getElementById('densityWrap');
-    if (wrap) {
-      wrap.classList.remove('pulse-hit');
-      void wrap.offsetWidth;
-      wrap.classList.add('pulse-hit');
-      setTimeout(() => wrap.classList.remove('pulse-hit'), 220);
+    if (!wrap) return;
+    wrap.classList.remove('pulse-hit');
+    void wrap.offsetWidth;
+    wrap.classList.add('pulse-hit');
+    setTimeout(() => wrap.classList.remove('pulse-hit'), 200);
+  }
+
+  function spawnRipple(zone, clientX, clientY, className) {
+    if (!zone) return;
+    const rect = zone.getBoundingClientRect();
+    const rip = document.createElement('span');
+    rip.className = className || 'tap-ripple';
+    rip.style.left = (clientX - rect.left) + 'px';
+    rip.style.top = (clientY - rect.top) + 'px';
+    zone.appendChild(rip);
+    setTimeout(() => rip.remove(), 660);
+  }
+
+  function flashKizamuZone(className, ms) {
+    const zone = document.getElementById('kizamuZone');
+    if (!zone) return;
+    zone.classList.remove('tap-flash', 'hold-release-flash');
+    void zone.offsetWidth;
+    zone.classList.add(className);
+    setTimeout(() => zone.classList.remove(className), ms || 160);
+  }
+
+  /* ---- Two-Stage Tactile Kizamu: Short Tap & Long-Press Hold ---- */
+  function performShortTap(clientX, clientY) {
+    const t = state.player.track;
+    if (!t) return;
+
+    if (state.player.taps.length >= MAX_TAPS) {
+      showToast(`1曲あたり最大${MAX_TAPS}回まで刻めます`);
+      return;
     }
+
+    const hint = document.getElementById('kizamuHint');
+    if (hint) hint.classList.add('hidden');
+
+    const currentSec = getCurrentPlaybackSec();
+    if (!addSingleKizamuPoint(currentSec)) return;
+    state.player.undoStack.push({ type: 'tap', count: 1 });
+
+    renderLiveDensity();
+    updateKizamuHud();
+    pulseDensityBox();
+    flashKizamuZone('tap-flash', 150);
 
     window.YugenSound.playKizamu();
-    if (navigator.vibrate) {
-      try { navigator.vibrate(16); } catch (_) {}
+    vibrateSafe(15);
+
+    const x = clientX || window.innerWidth / 2;
+    const y = clientY || window.innerHeight * 0.72;
+    window.YugenVisuals.splashFluid(x, y, true);
+    spawnRipple(document.getElementById('kizamuZone'), x, y, 'tap-ripple');
+  }
+
+  function positionHoldAura(auraEl, clientX, clientY) {
+    const zone = document.getElementById('kizamuZone');
+    if (!zone || !auraEl) return;
+    const rect = zone.getBoundingClientRect();
+    auraEl.style.left = (clientX - rect.left) + 'px';
+    auraEl.style.top = (clientY - rect.top) + 'px';
+  }
+
+  function performHoldTick() {
+    const hold = state.player.hold;
+    if (!hold.active || !state.player.track) {
+      endHold({ triggerBurst: false });
+      return;
     }
 
-    const x = evt && evt.clientX ? evt.clientX : window.innerWidth / 2;
-    const y = evt && evt.clientY ? evt.clientY : window.innerHeight * 0.72;
-    window.YugenVisuals.splashFluid(x, y, true);
-    spawnRipple(document.getElementById('kizamuZone'), x, y);
+    // 再生が一時停止されたら自動停止
+    if (state.player.hasStartedPlaying && !state.player.playing) {
+      endHold({ triggerBurst: false });
+      return;
+    }
+
+    // 1000件上限チェック（firestore.rules 準拠）
+    if (state.player.taps.length >= MAX_TAPS) {
+      endHold({ triggerBurst: true });
+      showToast(`上限（${MAX_TAPS}回）に達したため長押し刻みを停止しました`);
+      return;
+    }
+
+    const currentSec = getCurrentPlaybackSec();
+    if (!addSingleKizamuPoint(currentSec)) {
+      endHold({ triggerBurst: true });
+      return;
+    }
+
+    if (hold.opRef) hold.opRef.count += 1;
+    hold.tickCount += 1;
+
+    renderLiveDensity();
+    updateKizamuHud();
+    pulseDensityBox();
+
+    if (hold.auraEl) {
+      hold.auraEl.classList.remove('tick-pulse');
+      void hold.auraEl.offsetWidth;
+      hold.auraEl.classList.add('tick-pulse');
+    }
+
+    window.YugenVisuals.setHoldPoint(hold.x, hold.y, true);
+    window.YugenSound.playKizamuHoldTick(hold.tickCount);
+    vibrateSafe(8);
+
+    if (state.player.taps.length >= MAX_TAPS) {
+      endHold({ triggerBurst: true });
+      showToast(`上限（${MAX_TAPS}回）に達したため長押し刻みを停止しました`);
+    }
+  }
+
+  function startHold() {
+    const hold = state.player.hold;
+    hold.detectTimer = null;
+    if (!hold.pointerDown || !state.player.track) return;
+
+    if (state.player.taps.length >= MAX_TAPS) {
+      hold.pointerDown = false;
+      hold.pointerId = null;
+      showToast(`1曲あたり最大${MAX_TAPS}回まで刻めます`);
+      return;
+    }
+
+    if (state.player.hasStartedPlaying && !state.player.playing) {
+      hold.pointerDown = false;
+      hold.pointerId = null;
+      showToast('再生中のみ長押し刻みができます');
+      return;
+    }
+
+    const zone = document.getElementById('kizamuZone');
+    const hint = document.getElementById('kizamuHint');
+    if (hint) hint.classList.add('hidden');
+
+    hold.active = true;
+    hold.tickCount = 0;
+    hold.opRef = { type: 'hold', count: 0 };
+    state.player.undoStack.push(hold.opRef);
+
+    if (zone) {
+      zone.classList.add('is-holding');
+      const aura = document.createElement('span');
+      aura.className = 'hold-aura';
+      zone.appendChild(aura);
+      positionHoldAura(aura, hold.x, hold.y);
+      hold.auraEl = aura;
+    }
+
+    window.YugenVisuals.setHoldPoint(hold.x, hold.y, true);
+    performHoldTick();
+
+    if (hold.active) {
+      clearInterval(hold.tickTimer);
+      hold.tickTimer = setInterval(performHoldTick, HOLD_TICK_MS);
+    }
+  }
+
+  function endHold(options) {
+    const opts = options || {};
+    const hold = state.player.hold;
+
+    if (hold.detectTimer) {
+      clearTimeout(hold.detectTimer);
+      hold.detectTimer = null;
+    }
+    if (hold.tickTimer) {
+      clearInterval(hold.tickTimer);
+      hold.tickTimer = null;
+    }
+
+    const wasActive = hold.active;
+    const hx = hold.x;
+    const hy = hold.y;
+
+    // 0件の空ホールド操作は undoStack から除去
+    if (hold.opRef && hold.opRef.count === 0) {
+      const idx = state.player.undoStack.lastIndexOf(hold.opRef);
+      if (idx >= 0) state.player.undoStack.splice(idx, 1);
+    }
+
+    hold.pointerDown = false;
+    hold.pointerId = null;
+    hold.active = false;
+    hold.opRef = null;
+
+    const zone = document.getElementById('kizamuZone');
+    if (zone) zone.classList.remove('is-holding');
+    if (hold.auraEl) {
+      hold.auraEl.remove();
+      hold.auraEl = null;
+    }
+
+    window.YugenVisuals.setHoldPoint(0, 0, false);
+
+    if (wasActive && opts.triggerBurst) {
+      spawnRipple(zone, hx, hy, 'hold-burst-ring');
+      flashKizamuZone('hold-release-flash', 260);
+      window.YugenVisuals.burstHoldRelease(hx, hy);
+      window.YugenSound.playKizamuHoldRelease();
+      vibrateSafe([18, 25, 35]);
+    }
+  }
+
+  function handleUndoKizamu() {
+    endHold({ triggerBurst: false });
+    if (state.player.undoStack.length === 0 || state.player.taps.length === 0) return;
+
+    const lastOp = state.player.undoStack.pop();
+    const removeCount = Math.min(state.player.taps.length, Math.max(1, lastOp.count || 1));
+    state.player.taps.splice(state.player.taps.length - removeCount, removeCount);
+
+    recomputeDensityFromTaps();
+    renderLiveDensity();
+    updateKizamuHud();
+    vibrateSafe(10);
+
+    showToast(lastOp.type === 'hold'
+      ? `直前の長押し刻み（${removeCount}回分）を取り消しました`
+      : '直前の1刻みを取り消しました');
   }
 
   function closePlayer() {
+    endHold({ triggerBurst: false });
     clearInterval(state.player.timer);
     state.player.playing = false;
+    state.player.pendingAutoplay = false;
+    state.player.pendingVideo = null;
     window.YugenSound.stopDemoLoop();
     window.YugenVisuals.stopFluid();
     destroyYouTubePlayer();
@@ -1339,20 +1857,32 @@
   }
 
   async function finishAndSaveCard() {
+    endHold({ triggerBurst: false });
+
     const t = state.player.track;
-    const tapsCopy = state.player.taps.slice();
-    const densityCopy = state.player.density.slice();
-    const dur = Math.max(1, Math.floor(state.player.duration || 60));
+    const tapsCopy = state.player.taps.slice(0, MAX_TAPS);
+    const dur = Math.max(1, Math.min(7200, Math.round(state.player.duration || 60)));
 
     if (!t || state.player.saved || tapsCopy.length === 0 || t.isPreview) {
+      if (t && !t.isPreview && state.player.blindMode) {
+        state.revealedTracks[t.id] = true;
+        renderEnvelopes();
+      }
+      if (t && !t.isPreview && !state.player.saved && tapsCopy.length === 0) {
+        showToast('刻みが0回のため保存せずに終了しました');
+      }
       closePlayer();
       return;
     }
 
     state.player.saved = true;
+
+    // tapsCopy から60ビン密度と peakSec を厳密整合させる
+    recomputeDensityFromTaps();
+    const densityCopy = state.player.density.slice(0, DENSITY_BINS);
     const maxVal = Math.max(...densityCopy);
     const peakIdx = densityCopy.indexOf(maxVal);
-    const peakSec = Math.round((peakIdx / Math.max(1, DENSITY_BINS - 1)) * dur);
+    const peakSec = Math.max(0, Math.min(dur, Math.round((peakIdx / Math.max(1, DENSITY_BINS - 1)) * dur)));
 
     const cardPayload = {
       trackId: t.id,
@@ -1367,9 +1897,13 @@
       peakSec
     };
 
+    // ブラインド曲名・アーティスト名を解禁
+    state.revealedTracks[t.id] = true;
+    renderEnvelopes();
+
     closePlayer();
 
-    // 1. Save kizamu log to Firestore kizamu_logs (for creator heatmap aggregation)
+    // 1. Firestore kizamu_logs へ保存（スキーマ・制約厳守）
     if (DB && DB.isAvailable()) {
       DB.saveKizamuLog({
         trackId: t.id,
@@ -1382,7 +1916,6 @@
         peakSec,
         duration: dur
       }).then(() => {
-        // Refresh creator heatmap if this track belongs to the signed-in creator
         if (state.user && state.creatorTracks.some((ct) => ct.id === t.id)) {
           refreshTrackHeatmap(t.id);
         }
@@ -1391,32 +1924,32 @@
       });
     }
 
-    // 2. Save Kansei card to Firestore (logged in) or localStorage + optional cloud prompt (guest)
+    // 2. 感性カードの保存 ＋ 刻印（エンボス／箔押し）演出モーダル表示
+    let savedCard = null;
+    let savedToCloud = false;
+
     if (state.user && DB && DB.isAvailable()) {
       try {
-        const savedCard = await DB.saveKanseiCard(state.user.uid, cardPayload);
-        state.savedCards.unshift(savedCard);
-        renderSavedCards();
-        showToast('感性カードと刻みデータをクラウドに保存しました！');
+        savedCard = await DB.saveKanseiCard(state.user.uid, cardPayload);
+        savedToCloud = true;
       } catch (err) {
         console.error('[Cards] Cloud save failed, falling back to localStorage:', err);
-        const localCard = await DB.saveKanseiCard(null, cardPayload);
-        state.savedCards.unshift(localCard);
-        renderSavedCards();
+        savedCard = await DB.saveKanseiCard(null, cardPayload);
         showToast('クラウド保存に失敗したため端末に保存しました');
       }
     } else {
-      const localCard = DB
+      savedCard = DB
         ? await DB.saveKanseiCard(null, cardPayload)
         : Object.assign({ id: 'card-' + Date.now(), date: 'たった今', source: 'local' }, cardPayload);
-      state.savedCards.unshift(localCard);
-      renderSavedCards();
       state.pendingCloudCard = cardPayload;
-      showToast('感性カードをローカルに保存しました');
-      if (DB && DB.isAvailable()) {
-        openCloudPromptModal();
-      }
     }
+
+    state.savedCards.unshift(savedCard);
+    renderSavedCards();
+    openStampModal(savedCard, {
+      slot: t.slot || '',
+      savedToCloud
+    });
   }
 
   /* ---- Artist Name Save Helper ---- */
@@ -1457,7 +1990,10 @@
     if (state.creatorSaving) return;
 
     const title = state.creatorForm.title.trim();
-    const artistName = (state.creatorForm.artistName || getDefaultArtistName()).trim();
+    const artistName = (state.creatorForm.artistOverridden
+      ? state.creatorForm.artistName
+      : getDefaultArtistName()
+    ).trim();
     const url = state.creatorForm.youtubeUrl.trim();
     const note = state.creatorForm.note.trim();
     const genres = state.creatorForm.selectedGenres.slice();
@@ -1548,23 +2084,110 @@
     }
   }
 
-  /* ---- Fluid Drag on Kizamu Zone ---- */
+  /* ---- Kizamu Zone Pointer Event Wiring (Touch Guard + 2-Stage Tap/Hold) ---- */
+  const kizamuUndoBtn = document.getElementById('kizamuUndoBtn');
+  if (kizamuUndoBtn) {
+    kizamuUndoBtn.addEventListener('pointerdown', (e) => { e.stopPropagation(); });
+    kizamuUndoBtn.addEventListener('pointerup', (e) => { e.stopPropagation(); });
+    kizamuUndoBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      handleUndoKizamu();
+    });
+  }
+
   const kizamuZone = document.getElementById('kizamuZone');
   if (kizamuZone) {
-    let dragging = false;
-    kizamuZone.addEventListener('pointerdown', () => { dragging = true; });
-    kizamuZone.addEventListener('pointermove', (e) => {
-      if (dragging) window.YugenVisuals.splashFluid(e.clientX, e.clientY, false);
+    kizamuZone.addEventListener('contextmenu', (e) => e.preventDefault());
+    kizamuZone.addEventListener('selectstart', (e) => e.preventDefault());
+    kizamuZone.addEventListener('dragstart', (e) => e.preventDefault());
+
+    kizamuZone.addEventListener('pointerdown', (e) => {
+      if (!state.player.track) return;
+      if (e.target.closest('[data-action="undo-kizamu"]')) return;
+      if (e.button && e.button !== 0) return;
+
+      const hold = state.player.hold;
+      if (hold.pointerDown) return;
+
+      hold.pointerDown = true;
+      hold.pointerId = e.pointerId;
+      hold.active = false;
+      hold.x = e.clientX;
+      hold.y = e.clientY;
+
+      clearTimeout(hold.detectTimer);
+      hold.detectTimer = setTimeout(startHold, HOLD_THRESHOLD_MS);
     });
-    window.addEventListener('pointerup', () => { dragging = false; });
+
+    kizamuZone.addEventListener('pointermove', (e) => {
+      const hold = state.player.hold;
+      if (!hold.pointerDown || e.pointerId !== hold.pointerId) return;
+      hold.x = e.clientX;
+      hold.y = e.clientY;
+
+      if (hold.active) {
+        positionHoldAura(hold.auraEl, e.clientX, e.clientY);
+        window.YugenVisuals.setHoldPoint(e.clientX, e.clientY, true);
+      } else {
+        window.YugenVisuals.splashFluid(e.clientX, e.clientY, false);
+      }
+    });
+
+    const handlePointerRelease = (e) => {
+      const hold = state.player.hold;
+      if (!hold.pointerDown || e.pointerId !== hold.pointerId) return;
+
+      if (hold.active) {
+        // 長押し成立後：完了バースト実行（短タップは二重発火させない）
+        endHold({ triggerBurst: true });
+      } else {
+        // 250ms未満で解放：短タップとして1回刻む
+        clearTimeout(hold.detectTimer);
+        hold.detectTimer = null;
+        hold.pointerDown = false;
+        hold.pointerId = null;
+        performShortTap(e.clientX, e.clientY);
+      }
+    };
+
+    kizamuZone.addEventListener('pointerup', handlePointerRelease);
+    kizamuZone.addEventListener('pointercancel', () => endHold({ triggerBurst: false }));
+    kizamuZone.addEventListener('pointerleave', (e) => {
+      const hold = state.player.hold;
+      if (!hold.pointerDown || e.pointerId !== hold.pointerId) return;
+      endHold({ triggerBurst: hold.active });
+    });
+  }
+
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) endHold({ triggerBurst: false });
+  });
+  window.addEventListener('blur', () => endHold({ triggerBurst: false }));
+
+  function switchTab(tabName) {
+    state.tab = tabName;
+    document.querySelectorAll('.nav-btn').forEach((b) => b.classList.toggle('active', b.dataset.tab === state.tab));
+    document.querySelectorAll('.view-section').forEach((v) => v.classList.toggle('active', v.id === 'view-' + state.tab));
+    applyTheme();
+    if (state.tab === 'creator') {
+      renderCreator();
+      if (state.user && state.creatorTracks.length === 0 && !state.creatorLoading) {
+        loadCreatorData();
+      }
+    }
+    if (state.tab === 'cards') renderSavedCards();
   }
 
   /* ---- Global Event Delegation ---- */
   document.addEventListener('click', (e) => {
-    // Backdrop click closes overlay modals
     if (e.target && e.target.id === 'cloudPromptModal') {
       state.pendingCloudCard = null;
       closeCloudPromptModal();
+      return;
+    }
+    if (e.target && e.target.id === 'stampModal') {
+      state.pendingCloudCard = null;
+      closeStampModal();
       return;
     }
     if (e.target && e.target.id === 'accountModal') {
@@ -1584,17 +2207,7 @@
       return;
     }
     if (action === 'switch-tab') {
-      state.tab = target.dataset.tab;
-      document.querySelectorAll('.nav-btn').forEach((b) => b.classList.toggle('active', b.dataset.tab === state.tab));
-      document.querySelectorAll('.view-section').forEach((v) => v.classList.toggle('active', v.id === 'view-' + state.tab));
-      applyTheme();
-      if (state.tab === 'creator') {
-        renderCreator();
-        if (state.user && state.creatorTracks.length === 0 && !state.creatorLoading) {
-          loadCreatorData();
-        }
-      }
-      if (state.tab === 'cards') renderSavedCards();
+      switchTab(target.dataset.tab);
       return;
     }
     if (action === 'set-influence') {
@@ -1607,8 +2220,10 @@
       showToast('次回オススメへの反映度を更新しました');
       return;
     }
-    if (action === 'toggle-envelope') { handleToggleEnvelope(target.dataset.id); return; }
-    if (action === 'open-player') { e.stopPropagation(); openPlayer(target.dataset.id); return; }
+    if (action === 'open-blind-envelope') {
+      handleEnvelopeDirectOpen(target.dataset.id, e);
+      return;
+    }
     if (action === 'seek-preview') {
       const sec = Number(target.dataset.sec || 0);
       const startFrom = Math.max(0, sec - 2);
@@ -1621,7 +2236,7 @@
         youtubeId: target.dataset.yt,
         duration: Number(target.dataset.duration || 180),
         isPreview: true
-      }, startFrom);
+      }, startFrom, { blindMode: false, fromUserGesture: true });
       return;
     }
     if (action === 'play-creator-track') {
@@ -1635,12 +2250,21 @@
         youtubeId: tr.youtubeId,
         duration: tr.duration || 180,
         isPreview: false
-      }, 0);
+      }, 0, { blindMode: false, fromUserGesture: true });
       return;
     }
     if (action === 'close-player') { closePlayer(); return; }
     if (action === 'finish-card') { finishAndSaveCard(); return; }
-    if (action === 'kizamu') { handleKizamuTap(e); return; }
+    if (action === 'toggle-mv-size') {
+      state.player.mvExpanded = !state.player.mvExpanded;
+      applyMvSizeUI();
+      return;
+    }
+    if (action === 'toggle-reveal-meta') {
+      state.player.revealed = !state.player.revealed;
+      renderPlayerMeta(state.player.revealed);
+      return;
+    }
     if (action === 'toggle-kizamu-sound') {
       const next = !window.YugenSound.isKizamuSacred();
       window.YugenSound.setKizamuSacred(next);
@@ -1648,12 +2272,14 @@
       return;
     }
     if (action === 'toggle-player-mode') {
+      endHold({ triggerBurst: false });
       if (state.player.mode === 'youtube') {
         state.player.mode = 'demo';
         destroyYouTubePlayer();
         state.player.duration = state.player.track.duration || 60;
         state.player.sec = 0;
         state.player.playing = true;
+        state.player.hasStartedPlaying = true;
         window.YugenSound.startDemoLoop();
         target.textContent = 'YouTube再生へ戻す';
       } else {
@@ -1661,10 +2287,23 @@
         window.YugenSound.stopDemoLoop();
         state.player.sec = 0;
         state.player.playing = false;
+        state.player.hasStartedPlaying = false;
         mountYouTubePlayer(state.player.track.youtubeId, 0);
         target.textContent = 'デモ音源へ切替';
       }
+      applyMvSizeUI();
       renderLiveDensity();
+      return;
+    }
+    if (action === 'close-stamp-modal') {
+      state.pendingCloudCard = null;
+      closeStampModal();
+      return;
+    }
+    if (action === 'stamp-go-cards') {
+      state.pendingCloudCard = null;
+      closeStampModal();
+      switchTab('cards');
       return;
     }
     if (action === 'copy-url') {
