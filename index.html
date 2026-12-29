@@ -41,7 +41,7 @@
       <section id="view-home" class="view-section active">
         <div class="section-intro">
           <h2>今日の3通が届いています</h2>
-          <p>封印をタップすると曲名を伏せたまま再生が始まります。心が動いた瞬間を連打・長押しで刻んでください。</p>
+          <p>封筒を開いて手紙を読み、レコードを回して聴き始めてください。心が動いた瞬間を連打・長押しで刻めます。</p>
         </div>
 
         <div class="influence-card">
@@ -92,6 +92,10 @@
       </section>
     </main>
 
+    <footer class="app-version-footer" aria-label="アプリバージョン">
+      <span id="appVersionBadge">YUGEN MUSIC v11</span>
+    </footer>
+
     <nav class="bottom-nav">
       <button class="nav-btn active" data-action="switch-tab" data-tab="home">
         <span class="nav-ico">✉️</span><span>今日の3曲</span>
@@ -103,6 +107,11 @@
         <span class="nav-ico">🎛️</span><span>クリエイター</span>
       </button>
     </nav>
+  </div>
+
+  <!-- Letter (Liner Notes & Vinyl Record Launch) Overlay -->
+  <div id="letterModal" class="overlay-modal letter-modal" aria-hidden="true">
+    <div id="letterModalBody" class="overlay-sheet letter-sheet"></div>
   </div>
 
   <!-- Player & Kizamu Modal -->

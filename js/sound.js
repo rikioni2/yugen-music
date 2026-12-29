@@ -183,6 +183,79 @@ window.YugenSound = (function () {
     playTone(1567.98, 0.09, 0.62, 'triangle', 0.055, true);
   }
 
+  // レコード針落ち＆回転立ち上がり音（2タップ目：効果音OFF時は無音）
+  function playRecordSpinStart() {
+    userInteracted = true;
+    if (!kizamuSacred) return;
+    const ac = ensureCtx();
+    if (!ac) return;
+
+    const now = ac.currentTime;
+    // 1. 針が盤面に落ちるごく軽いクリック＋微細なスクラッチ感
+    try {
+      const clickDur = 0.024;
+      const len = Math.max(1, Math.floor(ac.sampleRate * clickDur));
+      const buf = ac.createBuffer(1, len, ac.sampleRate);
+      const ch = buf.getChannelData(0);
+      for (let i = 0; i < len; i++) {
+        ch[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / len, 2.8);
+      }
+      const src = ac.createBufferSource();
+      src.buffer = buf;
+      const bp = ac.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.setValueAtTime(1650, now);
+      bp.Q.setValueAtTime(1.4, now);
+      const g = ac.createGain();
+      g.gain.setValueAtTime(0.001, now);
+      g.gain.linearRampToValueAtTime(0.11, now + 0.003);
+      g.gain.exponentialRampToValueAtTime(0.0001, now + clickDur);
+      src.connect(bp);
+      bp.connect(g);
+      g.connect(master);
+      src.start(now);
+      src.stop(now + clickDur + 0.01);
+    } catch (_) {}
+
+    // 2. ターンテーブルが加速回転する穏やかな立ち上がりトーン
+    const spinOsc = ac.createOscillator();
+    const spinGain = ac.createGain();
+    spinOsc.type = 'sine';
+    spinOsc.frequency.setValueAtTime(108, now + 0.02);
+    spinOsc.frequency.exponentialRampToValueAtTime(220, now + 0.48);
+    spinGain.gain.setValueAtTime(0.0001, now + 0.02);
+    spinGain.gain.linearRampToValueAtTime(0.06, now + 0.18);
+    spinGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.56);
+    spinOsc.connect(spinGain);
+    spinGain.connect(master);
+    spinOsc.start(now + 0.02);
+    spinOsc.stop(now + 0.6);
+
+    playTone(587.33, 0.08, 0.34, 'sine', 0.036, true);
+    playTone(880.0, 0.18, 0.44, 'sine', 0.032, true);
+  }
+
+  // スタンプ着弾前の「溜め（タメ）」の控えめな上昇気配音
+  function playStampTensionCue() {
+    if (!kizamuSacred || !userInteracted) return;
+    const ac = ensureCtx();
+    if (!ac) return;
+
+    const now = ac.currentTime;
+    const osc = ac.createOscillator();
+    const g = ac.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(250, now);
+    osc.frequency.exponentialRampToValueAtTime(470, now + 0.44);
+    g.gain.setValueAtTime(0.0001, now);
+    g.gain.linearRampToValueAtTime(0.032, now + 0.34);
+    g.gain.exponentialRampToValueAtTime(0.0001, now + 0.48);
+    osc.connect(g);
+    g.connect(master);
+    osc.start(now);
+    osc.stop(now + 0.5);
+  }
+
   // 感性カード保存時の「物理スタンプ着弾音」（効果音OFF時は無音・ユーザー操作後のみ発音）
   function playStampSound() {
     if (!kizamuSacred || !userInteracted) return;
@@ -291,6 +364,8 @@ window.YugenSound = (function () {
     playKizamu,
     playKizamuHoldTick,
     playKizamuHoldRelease,
+    playRecordSpinStart,
+    playStampTensionCue,
     playStampSound,
     startDemoLoop,
     stopDemoLoop,

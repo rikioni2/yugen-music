@@ -21,9 +21,14 @@
     dailyTracks: JSON.parse(JSON.stringify(window.YUGEN_DATA.dailyTracks)),
     revealedTracks: {},
     isOpeningEnvelope: false,
+    isSpinningRecord: false,
     envelopeOpeningId: null,
     envelopeOpenTimer: null,
+    recordSpinTimer: null,
+    letterTrack: null,
+    stampCueTimer: null,
     stampImpactTimer: null,
+    stampPendingTrackId: null,
     savedCards: DB ? DB.getLocalCards() : JSON.parse(JSON.stringify(window.YUGEN_DATA.initialSavedCards)),
     cardsLoading: false,
     user: null,
@@ -69,6 +74,7 @@
       listenedSec: 0,
       consumed: false,
       saved: false,
+      isFinishingCard: false,
       timer: null,
       taps: [],
       undoStack: [],
@@ -216,30 +222,22 @@
     };
   }
 
-  function buildStampSealSvg(slot, uidSuffix) {
-    const filterId = 'ink-tex-' + String(uidSuffix || '0').replace(/[^A-Za-z0-9_-]/g, '');
+  // フィルタ不使用の軽量SVG二重枠スタンプ（iOS Safari / モバイルで確実に opacity:1 定着）
+  function buildStampSealSvg(slot) {
     const slotLabel = slot === 'スパイス枠' ? 'SPICE' : (slot === 'サブ枠' ? 'SUB' : 'MAIN');
     return `
       <svg class="stamp-seal-svg" viewBox="0 0 100 100" aria-hidden="true">
-        <defs>
-          <filter id="${filterId}" x="-8%" y="-8%" width="116%" height="116%">
-            <feTurbulence type="fractalNoise" baseFrequency="0.85" numOctaves="2" result="noise" />
-            <feDisplacementMap in="SourceGraphic" in2="noise" scale="1.4" xChannelSelector="R" yChannelSelector="G" />
-          </filter>
-        </defs>
-        <g filter="url(#${filterId})">
-          <circle cx="50" cy="50" r="45" fill="currentColor" fill-opacity="0.09" stroke="currentColor" stroke-width="3.4" />
-          <circle cx="50" cy="50" r="39" fill="none" stroke="currentColor" stroke-width="1.4" stroke-dasharray="4 2.5" />
-          <circle cx="50" cy="50" r="34.5" fill="none" stroke="currentColor" stroke-width="1.1" opacity="0.85" />
-          <polygon points="50,7 52.5,12 47.5,12" fill="currentColor" />
-          <polygon points="50,93 52.5,88 47.5,88" fill="currentColor" />
-          <polygon points="7,50 12,47.5 12,52.5" fill="currentColor" />
-          <polygon points="93,50 88,47.5 88,52.5" fill="currentColor" />
-          <text x="50" y="30" text-anchor="middle" font-size="7.2" font-weight="900" letter-spacing="1.6" fill="currentColor">ENGRAVED</text>
-          <text x="50" y="59" text-anchor="middle" font-size="25" font-weight="900" font-family="serif" fill="currentColor">刻印</text>
-          <line x1="25" y1="65" x2="75" y2="65" stroke="currentColor" stroke-width="1" opacity="0.7" />
-          <text x="50" y="76" text-anchor="middle" font-size="7.2" font-weight="800" letter-spacing="1.4" fill="currentColor">${slotLabel}</text>
-        </g>
+        <circle cx="50" cy="50" r="45" fill="currentColor" fill-opacity="0.09" stroke="currentColor" stroke-width="3.4" stroke-dasharray="110 3 92 2.5 76 3" />
+        <circle cx="50" cy="50" r="39" fill="none" stroke="currentColor" stroke-width="1.5" stroke-dasharray="4.2 2.6" />
+        <circle cx="50" cy="50" r="34.5" fill="none" stroke="currentColor" stroke-width="1.1" opacity="0.85" />
+        <polygon points="50,7 52.5,12 47.5,12" fill="currentColor" />
+        <polygon points="50,93 52.5,88 47.5,88" fill="currentColor" />
+        <polygon points="7,50 12,47.5 12,52.5" fill="currentColor" />
+        <polygon points="93,50 88,47.5 88,52.5" fill="currentColor" />
+        <text x="50" y="30" text-anchor="middle" font-size="7.2" font-weight="900" letter-spacing="1.6" fill="currentColor">ENGRAVED</text>
+        <text x="50" y="59" text-anchor="middle" font-size="25" font-weight="900" font-family="serif" fill="currentColor">刻印</text>
+        <line x1="25" y1="65" x2="75" y2="65" stroke="currentColor" stroke-width="1" opacity="0.7" />
+        <text x="50" y="76" text-anchor="middle" font-size="7.2" font-weight="800" letter-spacing="1.4" fill="currentColor">${slotLabel}</text>
       </svg>
     `;
   }
@@ -521,16 +519,32 @@
     }
   }
 
+  function updateStampSaveStatus(text, statusClass) {
+    const el = document.getElementById('stampSaveStatus');
+    if (!el) return;
+    el.textContent = text;
+    el.className = 'stamp-save-status' + (statusClass ? ' ' + statusClass : '');
+  }
+
+  function clearStampTimers() {
+    if (state.stampCueTimer) {
+      clearTimeout(state.stampCueTimer);
+      state.stampCueTimer = null;
+    }
+    if (state.stampImpactTimer) {
+      clearTimeout(state.stampImpactTimer);
+      state.stampImpactTimer = null;
+    }
+  }
+
   function openStampModal(card, options) {
     const opts = options || {};
     const modal = document.getElementById('stampModal');
     const body = document.getElementById('stampModalBody');
     if (!modal || !body || !card) return;
 
-    if (state.stampImpactTimer) {
-      clearTimeout(state.stampImpactTimer);
-      state.stampImpactTimer = null;
-    }
+    clearStampTimers();
+    state.stampPendingTrackId = card.trackId || null;
 
     const dur = Math.max(1, card.duration || 60);
     const tex = getCardTextureMeta(card, opts.slot);
@@ -548,9 +562,7 @@
     });
 
     const isGuest = !state.user && DB && DB.isAvailable();
-    const saveStatusText = opts.savedToCloud
-      ? '☁ クラウドに刻印・保存しました'
-      : '📱 この端末に刻印・保存しました';
+    const initialStatusText = opts.initialStatusText || '保存中…';
 
     const actionHtml = isGuest
       ? `
@@ -581,16 +593,19 @@
         </div>
         <div class="stamp-stats-row">
           <span>最高潮：${fmtTime(card.peakSec)}</span>
-          <span>${esc(saveStatusText)}</span>
+          <span>✦ ${card.totalTaps}回の心の動きを刻印</span>
         </div>
         <div class="stamp-impact-layer">
+          <div class="stamp-omen-ring"></div>
+          <div class="stamp-omen-dot"></div>
           <div class="stamp-shockwave"></div>
           ${buildStampSparksHtml()}
           <div class="stamp-mark-wrap">
-            ${buildStampSealSvg(tex.slot, card.id || Date.now())}
+            ${buildStampSealSvg(tex.slot)}
           </div>
         </div>
       </div>
+      <div id="stampSaveStatus" class="stamp-save-status">${esc(initialStatusText)}</div>
       <div class="overlay-actions">
         ${actionHtml}
       </div>
@@ -599,24 +614,41 @@
     modal.classList.add('open');
     modal.setAttribute('aria-hidden', 'false');
 
-    // スタンプ着弾フレーム（540ms）に完全同期して着弾音＋振動を発火
+    // 380ms：0.5秒の「溜め（タメ）」開始に同期した控えめな上昇気配音
+    state.stampCueTimer = setTimeout(() => {
+      state.stampCueTimer = null;
+      window.YugenSound.playStampTensionCue();
+    }, 380);
+
+    // 1040ms：高速急降下からの着弾フレームに完全同期して着弾音＋振動を発火
     state.stampImpactTimer = setTimeout(() => {
       state.stampImpactTimer = null;
       window.YugenSound.playStampSound();
-      vibrateSafe([40, 20, 18]);
-    }, 540);
+      vibrateSafe([45, 22, 20]);
+    }, 1040);
   }
 
   function closeStampModal() {
-    if (state.stampImpactTimer) {
-      clearTimeout(state.stampImpactTimer);
-      state.stampImpactTimer = null;
+    clearStampTimers();
+
+    // 念のため背面プレイヤーが残っていれば確実に閉じる
+    hidePlayerBehindStamp();
+
+    if (state.stampPendingTrackId) {
+      state.revealedTracks[state.stampPendingTrackId] = true;
+      state.stampPendingTrackId = null;
     }
+    state.player.isFinishingCard = false;
+
     const modal = document.getElementById('stampModal');
     if (modal) {
       modal.classList.remove('open');
       modal.setAttribute('aria-hidden', 'true');
     }
+
+    // モーダルを閉じたタイミングで初めてホーム封筒一覧・感性カード一覧を最新化
+    renderEnvelopes();
+    renderSavedCards();
   }
 
   function openAccountModal() {
@@ -988,7 +1020,7 @@
                       : ''}
                     <span class="env-tag-pill"># ${esc(primaryTag)}</span>
                   </div>
-                  <span class="env-tap-hint">${isRevealed ? '▶ もう一度聴く' : '封印をタップして聴く'}</span>
+                  <span class="env-tap-hint">${isRevealed ? '手紙を開く' : '封印をタップして開く'}</span>
                 </div>
               </div>
             </div>
@@ -1006,18 +1038,34 @@
       clearTimeout(state.envelopeOpenTimer);
       state.envelopeOpenTimer = null;
     }
+    if (state.recordSpinTimer) {
+      clearTimeout(state.recordSpinTimer);
+      state.recordSpinTimer = null;
+    }
     if (state.player.muteCheckTimer) {
       clearTimeout(state.player.muteCheckTimer);
       state.player.muteCheckTimer = null;
     }
     state.isOpeningEnvelope = false;
+    state.isSpinningRecord = false;
     state.envelopeOpeningId = null;
+    state.letterTrack = null;
     state.player.prewarmMuted = false;
     state.player.pendingMutedStart = false;
 
     document.querySelectorAll('.envelope-wrapper').forEach((el) => {
       el.classList.remove('is-opening-seq', 'is-opening-other');
     });
+
+    const letterModal = document.getElementById('letterModal');
+    const letterSheet = document.getElementById('letterModalBody');
+    if (letterModal) {
+      letterModal.classList.remove('open');
+      letterModal.setAttribute('aria-hidden', 'true');
+    }
+    if (letterSheet) {
+      letterSheet.classList.remove('is-spinning-launch');
+    }
 
     const modal = document.getElementById('playerModal');
     if (modal) modal.classList.remove('is-prewarming');
@@ -1035,8 +1083,9 @@
     btn.classList.toggle('is-hidden', !isStillMuted);
   }
 
+  /* ---- 1タップ目：封筒開封（約750ms）→ 手紙オーバーレイ表示（再生はまだ開始しない） ---- */
   function handleEnvelopeDirectOpen(id, evt) {
-    if (state.isOpeningEnvelope) return;
+    if (state.isOpeningEnvelope || state.isSpinningRecord) return;
     const track = state.dailyTracks.find((t) => t.id === id);
     if (!track) return;
     if (track.playsLeft <= 0) {
@@ -1056,7 +1105,6 @@
       cy = rect.top + 80;
     }
 
-    // 1. 封筒800ms開封演出を即時開始（他封筒はロック）
     document.querySelectorAll('.envelope-wrapper').forEach((el) => {
       if (el.id === 'env-' + id) el.classList.add('is-opening-seq');
       else el.classList.add('is-opening-other');
@@ -1066,15 +1114,7 @@
     window.YugenVisuals.triggerEnvelopeBurst(cx, cy, state.theme);
     vibrateSafe(15);
 
-    // 2. ユーザー操作イベント内で同期的にプレイヤーを裏側（opacity:0）準備し、mute() → playVideo() を即時開始
-    const shouldBeBlind = !state.revealedTracks[track.id];
-    openPlayerWithTrack(track, 0, {
-      blindMode: shouldBeBlind,
-      fromUserGesture: true,
-      prewarmMuted: true
-    });
-
-    // 3. 800ms後に頭出し（0.25秒以上進んでいれば0秒へ）＋ unMute() ＋ プレイヤー前面クロスフェード
+    // 750msの開封演出後、手紙（曲情報＋レコード待機）オーバーレイを表示（まだplayVideoは呼ばない）
     state.envelopeOpenTimer = setTimeout(() => {
       state.envelopeOpenTimer = null;
       state.isOpeningEnvelope = false;
@@ -1083,6 +1123,116 @@
       document.querySelectorAll('.envelope-wrapper').forEach((el) => {
         el.classList.remove('is-opening-seq', 'is-opening-other');
       });
+
+      openLetterModal(track);
+    }, 750);
+  }
+
+  /* ---- 手紙オーバーレイ（ライナーノーツ／曲情報＋レコード盤） ---- */
+  function openLetterModal(track) {
+    const modal = document.getElementById('letterModal');
+    const body = document.getElementById('letterModalBody');
+    if (!modal || !body || !track) return;
+
+    state.letterTrack = track;
+    body.classList.remove('is-spinning-launch');
+
+    const artistName = track.artistName || track.artist || 'Unknown Artist';
+    const rawTags = (Array.isArray(track.tags) && track.tags.length > 0)
+      ? track.tags
+      : String(track.genre || 'Music').split('/').map((s) => s.trim()).filter(Boolean);
+    const tagsHtml = rawTags.map((tg) => `<span class="letter-tag-pill"># ${esc(tg)}</span>`).join('');
+
+    const rawNote = String(track.note || '').trim();
+    const isDefaultNote = !rawNote;
+    const noteText = rawNote || 'クリエイターからのライナーノーツは未登録です。まずは音の手触りに耳を澄ませ、心が動いた瞬間を刻んでみてください。';
+    const silSvg = buildSilhouetteSvg(getEnvelopeSilhouetteBins(track), 'letter-' + track.id);
+
+    body.innerHTML = `
+      <div class="letter-vinyl-stage" data-action="spin-record-play" title="レコードを回して聴く">
+        <div class="letter-vinyl-disc">
+          <div class="letter-vinyl-label">
+            <span>${esc(track.icon || '♪')}</span>
+            <span>${esc((track.slot || '').replace('枠', '') || 'PLAY')}</span>
+          </div>
+        </div>
+        <span class="letter-vinyl-hint">盤面タップでも再生</span>
+      </div>
+
+      <div class="letter-card-inner">
+        <div class="letter-top-row">
+          <span class="slot-badge">${esc(track.icon || '♪')} ${esc(track.slot || '本日の1曲')}｜${esc(track.slotSub || '')}</span>
+          <span class="plays-left">残り ${track.playsLeft}回</span>
+        </div>
+        <h3 class="letter-title">${esc(track.title)}</h3>
+        <p class="letter-artist">${esc(artistName)}</p>
+        <div class="letter-tags-row">${tagsHtml}</div>
+        <div class="letter-note-box ${isDefaultNote ? 'is-default-note' : ''}">${esc(noteText)}</div>
+        <div class="letter-sil-wrap">${silSvg}</div>
+      </div>
+
+      <div class="letter-actions">
+        <button type="button" class="btn-primary-full" data-action="spin-record-play">▶ レコードを回して聴く</button>
+        <button type="button" class="letter-back-btn" data-action="close-letter-modal">← 封筒に戻す</button>
+      </div>
+    `;
+
+    modal.classList.add('open');
+    modal.setAttribute('aria-hidden', 'false');
+  }
+
+  function closeLetterModal() {
+    if (state.isSpinningRecord) {
+      // レコード回転中に閉じた場合は裏側プレイヤーごと安全にキャンセル
+      closePlayer();
+      return;
+    }
+    state.letterTrack = null;
+    const modal = document.getElementById('letterModal');
+    const body = document.getElementById('letterModalBody');
+    if (body) body.classList.remove('is-spinning-launch');
+    if (modal) {
+      modal.classList.remove('open');
+      modal.setAttribute('aria-hidden', 'true');
+    }
+  }
+
+  /* ---- 2タップ目：レコード回転演出（約800ms）＋裏側 mute→playVideo → クロスフェード再生 ---- */
+  function handleRecordSpinAndPlay() {
+    if (state.isSpinningRecord || !state.letterTrack) return;
+    const track = state.letterTrack;
+    if (track.playsLeft <= 0) {
+      showToast('この曲の本日の再生回数上限に達しました');
+      return;
+    }
+
+    state.isSpinningRecord = true;
+
+    const letterSheet = document.getElementById('letterModalBody');
+    if (letterSheet) letterSheet.classList.add('is-spinning-launch');
+
+    window.YugenSound.playRecordSpinStart();
+    vibrateSafe([12, 18, 22]);
+
+    // 2タップ目のユーザー操作イベント内で同期的に裏側プレイヤーを準備し mute() → playVideo()
+    openPlayerWithTrack(track, 0, {
+      blindMode: false,
+      fromUserGesture: true,
+      prewarmMuted: true
+    });
+
+    // 約800msのレコード加速回転後に 0.25秒以上進んでいれば seekTo(0, true) ＋ unMute() → 前面クロスフェード
+    state.recordSpinTimer = setTimeout(() => {
+      state.recordSpinTimer = null;
+      state.isSpinningRecord = false;
+      state.letterTrack = null;
+
+      const letterModal = document.getElementById('letterModal');
+      if (letterModal) {
+        letterModal.classList.remove('open');
+        letterModal.setAttribute('aria-hidden', 'true');
+      }
+      if (letterSheet) letterSheet.classList.remove('is-spinning-launch');
 
       const modal = document.getElementById('playerModal');
       if (!modal || !modal.classList.contains('open')) return;
@@ -1111,7 +1261,6 @@
       modal.classList.remove('is-prewarming');
       window.YugenVisuals.startFluid(state.theme);
 
-      // ブラウザ制限でミュート解除できなかった場合のフォールバック判定
       clearTimeout(state.player.muteCheckTimer);
       state.player.muteCheckTimer = setTimeout(() => {
         state.player.muteCheckTimer = null;
@@ -1679,6 +1828,7 @@
     state.player.listenedSec = 0;
     state.player.consumed = !!track.isPreview;
     state.player.saved = false;
+    state.player.isFinishingCard = false;
     state.player.taps = [];
     state.player.undoStack = [];
     state.player.density = new Array(DENSITY_BINS).fill(0);
@@ -2072,9 +2222,8 @@
       : '直前の1刻みを取り消しました');
   }
 
-  function closePlayer() {
-    cancelEnvelopeOpening();
-    endHold({ triggerBurst: false });
+  // #stampModal が最前面で描画された後に背面プレイヤーだけを静かに閉じる
+  function hidePlayerBehindStamp() {
     clearInterval(state.player.timer);
     state.player.playing = false;
     state.player.pendingAutoplay = false;
@@ -2084,31 +2233,52 @@
     window.YugenSound.stopDemoLoop();
     window.YugenVisuals.stopFluid();
     destroyYouTubePlayer();
-    document.getElementById('playerModal').classList.remove('open');
+    const modal = document.getElementById('playerModal');
+    if (modal) {
+      modal.classList.remove('open', 'is-prewarming');
+    }
   }
 
-  async function finishAndSaveCard() {
+  function closePlayer() {
+    cancelEnvelopeOpening();
     endHold({ triggerBurst: false });
+    state.player.isFinishingCard = false;
+    hidePlayerBehindStamp();
+  }
+
+  function finishAndSaveCard() {
+    // 多重発火防止（ENDED と保存ボタン押下の競合を遮断）
+    if (state.player.isFinishingCard || state.player.saved) return;
+
+    endHold({ triggerBurst: false });
+    clearInterval(state.player.timer);
+    state.player.playing = false;
+    window.YugenSound.stopDemoLoop();
+
+    // まだ #playerModal は閉じずに動画のみ停止／一時停止
+    if (state.ytPlayer) {
+      try {
+        if (typeof state.ytPlayer.pauseVideo === 'function') state.ytPlayer.pauseVideo();
+      } catch (_) {}
+    }
 
     const t = state.player.track;
     const tapsCopy = state.player.taps.slice(0, MAX_TAPS);
     const dur = Math.max(1, Math.min(7200, Math.round(state.player.duration || 60)));
 
-    if (!t || state.player.saved || tapsCopy.length === 0 || t.isPreview) {
-      if (t && !t.isPreview && state.player.blindMode) {
-        state.revealedTracks[t.id] = true;
-        renderEnvelopes();
-      }
-      if (t && !t.isPreview && !state.player.saved && tapsCopy.length === 0) {
+    // taps が0件またはプレビュー時は DB.saveKizamuLog() を一切呼ばず終了
+    if (!t || tapsCopy.length === 0 || t.isPreview) {
+      if (t && !t.isPreview && tapsCopy.length === 0) {
         showToast('刻みが0回のため保存せずに終了しました');
       }
       closePlayer();
       return;
     }
 
+    state.player.isFinishingCard = true;
     state.player.saved = true;
 
-    // tapsCopy から60ビン密度と peakSec を厳密整合させる
+    // メモリ上で 60ビン密度と peakSec を即整合計算
     recomputeDensityFromTaps();
     const densityCopy = state.player.density.slice(0, DENSITY_BINS);
     const maxVal = Math.max(...densityCopy);
@@ -2118,7 +2288,7 @@
     const cardPayload = {
       trackId: t.id,
       title: t.title,
-      artist: t.artist,
+      artist: t.artistName || t.artist,
       genre: t.genre,
       youtubeId: t.youtubeId,
       duration: dur,
@@ -2128,19 +2298,32 @@
       peakSec
     };
 
-    // ブラインド曲名・アーティスト名を解禁
-    state.revealedTracks[t.id] = true;
-    renderEnvelopes();
+    // 1. Firestore の await を待たず同期的に #stampModal を最前面（不透明濃い背景）で即表示
+    const optimisticCard = Object.assign({}, cardPayload, {
+      id: 'pending-' + Date.now(),
+      date: 'たった今',
+      source: state.user ? 'cloud' : 'local'
+    });
 
-    closePlayer();
+    openStampModal(optimisticCard, {
+      slot: t.slot || '',
+      initialStatusText: '保存中…'
+    });
 
-    // 1. Firestore kizamu_logs へ保存（スキーマ・制約厳守）
+    // 2. #stampModal が確実に描画された次フレーム以降に背面の #playerModal を非表示化（封筒チラ見え完全防止）
+    requestAnimationFrame(() => {
+      requestAnimationFrame(() => {
+        hidePlayerBehindStamp();
+      });
+    });
+
+    // 3. バックグラウンドで並列保存（スタンプ演出をブロックしない）
     if (DB && DB.isAvailable()) {
       DB.saveKizamuLog({
         trackId: t.id,
         youtubeId: t.youtubeId,
         trackTitle: t.title,
-        artistName: t.artist,
+        artistName: t.artistName || t.artist,
         userUid: state.user ? state.user.uid : null,
         taps: tapsCopy,
         bins: densityCopy,
@@ -2152,35 +2335,38 @@
         }
       }).catch((err) => {
         console.error('[KizamuLogs] Save failed:', err);
+        showToast('刻みログの保存に失敗しました');
       });
     }
 
-    // 2. 感性カードの保存 ＋ 刻印（エンボス／箔押し）演出モーダル表示
-    let savedCard = null;
-    let savedToCloud = false;
-
-    if (state.user && DB && DB.isAvailable()) {
+    (async () => {
       try {
-        savedCard = await DB.saveKanseiCard(state.user.uid, cardPayload);
-        savedToCloud = true;
+        let savedCard = null;
+        if (state.user && DB && DB.isAvailable()) {
+          try {
+            savedCard = await DB.saveKanseiCard(state.user.uid, cardPayload);
+            updateStampSaveStatus('☁ クラウドに保存完了', 'is-done');
+          } catch (err) {
+            console.error('[Cards] Cloud save failed, falling back to localStorage:', err);
+            savedCard = await DB.saveKanseiCard(null, cardPayload);
+            updateStampSaveStatus('⚠ クラウド保存失敗（端末に保存済み）', 'is-error');
+            showToast('クラウド保存に失敗したため端末に保存しました');
+          }
+        } else {
+          savedCard = DB
+            ? await DB.saveKanseiCard(null, cardPayload)
+            : Object.assign({ id: 'card-' + Date.now(), date: 'たった今', source: 'local' }, cardPayload);
+          state.pendingCloudCard = cardPayload;
+          updateStampSaveStatus('📱 端末に保存完了', 'is-done');
+        }
+        state.savedCards.unshift(savedCard);
+        if (state.tab === 'cards') renderSavedCards();
       } catch (err) {
-        console.error('[Cards] Cloud save failed, falling back to localStorage:', err);
-        savedCard = await DB.saveKanseiCard(null, cardPayload);
-        showToast('クラウド保存に失敗したため端末に保存しました');
+        console.error('[Cards] Unexpected save failure:', err);
+        updateStampSaveStatus('⚠ 保存に失敗しました', 'is-error');
+        showToast('感性カードの保存に失敗しました');
       }
-    } else {
-      savedCard = DB
-        ? await DB.saveKanseiCard(null, cardPayload)
-        : Object.assign({ id: 'card-' + Date.now(), date: 'たった今', source: 'local' }, cardPayload);
-      state.pendingCloudCard = cardPayload;
-    }
-
-    state.savedCards.unshift(savedCard);
-    renderSavedCards();
-    openStampModal(savedCard, {
-      slot: t.slot || '',
-      savedToCloud
-    });
+    })();
   }
 
   /* ---- Artist Name Save Helper ---- */
@@ -2396,8 +2582,10 @@
   window.addEventListener('blur', () => endHold({ triggerBurst: false }));
 
   function switchTab(tabName) {
-    if (state.isOpeningEnvelope) {
+    if (state.isOpeningEnvelope || state.isSpinningRecord) {
       closePlayer();
+    } else if (state.letterTrack) {
+      closeLetterModal();
     }
     state.tab = tabName;
     document.querySelectorAll('.nav-btn').forEach((b) => b.classList.toggle('active', b.dataset.tab === state.tab));
@@ -2414,6 +2602,10 @@
 
   /* ---- Global Event Delegation ---- */
   document.addEventListener('click', (e) => {
+    if (e.target && e.target.id === 'letterModal') {
+      closeLetterModal();
+      return;
+    }
     if (e.target && e.target.id === 'cloudPromptModal') {
       state.pendingCloudCard = null;
       closeCloudPromptModal();
@@ -2456,6 +2648,14 @@
     }
     if (action === 'open-blind-envelope') {
       handleEnvelopeDirectOpen(target.dataset.id, e);
+      return;
+    }
+    if (action === 'spin-record-play') {
+      handleRecordSpinAndPlay();
+      return;
+    }
+    if (action === 'close-letter-modal') {
+      closeLetterModal();
       return;
     }
     if (action === 'seek-preview') {
