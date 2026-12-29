@@ -1,6 +1,7 @@
 (function () {
   const MAX_BOOST = 20;
-  const PLAY_CONSUME_SEC = 15; // 15秒以上再生したら1回消費
+  const PLAY_CONSUME_SEC = 15;
+  const DENSITY_BINS = 48;
 
   const state = {
     tab: 'home',
@@ -19,18 +20,18 @@
     ytPlayer: null,
     player: {
       track: null,
-      mode: 'youtube', // youtube | demo
+      mode: 'youtube',
       playing: false,
       sec: 0,
       duration: 60,
       listenedSec: 0,
       consumed: false,
       timer: null,
-      taps: []
+      taps: [],
+      density: new Array(DENSITY_BINS).fill(0)
     }
   };
 
-  // YouTube IFrame API 準備完了コールバック
   window.onYouTubeIframeAPIReady = function () {
     state.ytApiReady = true;
   };
@@ -45,7 +46,8 @@
     if (savedInf) state.influence = savedInf;
   } catch (_) {}
 
-  /* ---- Toast Helper ---- */
+  const fmtTime = (s) => `${Math.floor(s / 60)}:${String(Math.floor(s) % 60).padStart(2, '0')}`;
+
   let toastTimer = null;
   function showToast(msg) {
     const el = document.getElementById('toast');
@@ -54,6 +56,84 @@
     el.classList.add('show');
     clearTimeout(toastTimer);
     toastTimer = setTimeout(() => el.classList.remove('show'), 2600);
+  }
+
+  /* ---- Smooth Mountain Density SVG Builder ---- */
+  function buildDensitySvg(bins, options) {
+    const opts = options || {};
+    const W = 320;
+    const H = 72;
+    const padTop = 14;
+    const baseLine = H - 4;
+    const usableH = baseLine - padTop;
+    const n = bins.length;
+    const maxVal = Math.max(opts.minScale || 1, ...bins);
+
+    const pts = bins.map((v, i) => {
+      const x = (i / (n - 1)) * W;
+      const y = baseLine - (v / maxVal) * usableH;
+      return { x, y, v };
+    });
+
+    // Smooth quadratic curve path
+    let lineD = `M ${pts[0].x.toFixed(1)} ${pts[0].y.toFixed(1)}`;
+    for (let i = 0; i < pts.length - 1; i++) {
+      const xc = ((pts[i].x + pts[i + 1].x) / 2).toFixed(1);
+      const yc = ((pts[i].y + pts[i + 1].y) / 2).toFixed(1);
+      lineD += ` Q ${pts[i].x.toFixed(1)} ${pts[i].y.toFixed(1)}, ${xc} ${yc}`;
+    }
+    const last = pts[pts.length - 1];
+    lineD += ` T ${last.x.toFixed(1)} ${last.y.toFixed(1)}`;
+    const areaD = `${lineD} L ${W} ${baseLine} L 0 ${baseLine} Z`;
+
+    const gradId = 'dg-' + (opts.id || 'live');
+    const strokeCol = opts.stroke || '#F5C66C';
+    const fillTop = opts.fillTop || 'rgba(245, 198, 108, 0.72)';
+    const fillBot = opts.fillBot || 'rgba(245, 198, 108, 0.04)';
+
+    // Playhead (for live player)
+    let playheadHtml = '';
+    if (typeof opts.progress === 'number') {
+      const px = Math.max(0, Math.min(W, opts.progress * W));
+      playheadHtml = `
+        <line x1="0" y1="${baseLine}" x2="${px.toFixed(1)}" y2="${baseLine}" stroke="${strokeCol}" stroke-width="2.5" />
+        <line x1="${px.toFixed(1)}" y1="4" x2="${px.toFixed(1)}" y2="${baseLine}" stroke="rgba(255,255,255,0.65)" stroke-width="1.5" stroke-dasharray="3 3" />
+        <circle cx="${px.toFixed(1)}" cy="${baseLine}" r="3.5" fill="#FFFFFF" />
+      `;
+    }
+
+    // Peak Pin (for saved Kansei cards)
+    let peakHtml = '';
+    if (opts.showPeak) {
+      const actualMax = Math.max(...bins);
+      if (actualMax > 0) {
+        const pIdx = bins.indexOf(actualMax);
+        const p = pts[pIdx];
+        const labelX = Math.max(44, Math.min(W - 44, p.x));
+        const labelText = opts.peakLabel || '★ 最高潮';
+        peakHtml = `
+          <line x1="${p.x.toFixed(1)}" y1="${p.y.toFixed(1)}" x2="${p.x.toFixed(1)}" y2="${baseLine}" stroke="${strokeCol}" stroke-width="1" stroke-dasharray="2 2" opacity="0.7" />
+          <circle cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="4" fill="${strokeCol}" stroke="#fff" stroke-width="1.5" />
+          <text x="${labelX.toFixed(1)}" y="11" text-anchor="middle" font-size="9.5" font-weight="800" fill="${strokeCol}">${labelText}</text>
+        `;
+      }
+    }
+
+    return `
+      <svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none">
+        <defs>
+          <linearGradient id="${gradId}" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stop-color="${fillTop}" />
+            <stop offset="100%" stop-color="${fillBot}" />
+          </linearGradient>
+        </defs>
+        <line x1="0" y1="${baseLine}" x2="${W}" y2="${baseLine}" stroke="rgba(160,160,160,0.28)" stroke-width="1" />
+        <path d="${areaD}" fill="url(#${gradId})" />
+        <path d="${lineD}" fill="none" stroke="${strokeCol}" stroke-width="2" stroke-linecap="round" />
+        ${playheadHtml}
+        ${peakHtml}
+      </svg>
+    `;
   }
 
   /* ---- Theme & Countdown ---- */
@@ -182,18 +262,21 @@
     }, 440);
   }
 
-  /* ---- Render Saved Kansei Cards ---- */
+  /* ---- Render Saved Kansei Cards (Smooth Mountain Graph) ---- */
   function renderSavedCards() {
     const el = document.getElementById('savedCardsList');
     if (!el) return;
     el.innerHTML = state.savedCards.map((c) => {
-      const maxBin = Math.max(1, ...c.bins);
-      const bars = c.bins.map((v) => {
-        const h = Math.max(10, Math.round((v / maxBin) * 100));
-        const isPeak = v === maxBin && v > 0;
-        return `<div class="mini-bar ${isPeak ? 'peak' : ''}" style="height:${h}%"></div>`;
-      }).join('');
+      const dur = c.duration || 60;
       const ytUrl = `https://www.youtube.com/watch?v=${c.youtubeId}`;
+      const svgHtml = buildDensitySvg(c.bins, {
+        id: c.id,
+        stroke: 'var(--accent)',
+        fillTop: 'var(--primary)',
+        fillBot: 'rgba(200, 138, 59, 0.04)',
+        showPeak: true,
+        peakLabel: `★ ${fmtTime(c.peakSec)} 最高潮`
+      });
       return `
         <article class="kansei-card">
           <div class="kansei-head">
@@ -203,8 +286,14 @@
             </div>
             <span class="kansei-count">✦ ${c.totalTaps}刻み</span>
           </div>
-          <div class="mini-graph" title="秒数ごとの刻み分布">${bars}</div>
-          <div class="kansei-meta">最も心が動いた瞬間：<strong>${c.peakSec}秒付近</strong></div>
+          <div class="kansei-svg-wrap">
+            ${svgHtml}
+            <div class="kansei-axis">
+              <span>0:00</span>
+              <span>最も心が動いた瞬間：${fmtTime(c.peakSec)}</span>
+              <span>${fmtTime(dur)}</span>
+            </div>
+          </div>
           <div class="kansei-actions">
             <a class="btn-outline" href="${ytUrl}" target="_blank" rel="noopener">YouTubeで開く・保存</a>
             <button class="btn-outline" data-action="copy-url" data-url="${ytUrl}">URLコピー</button>
@@ -243,12 +332,15 @@
     });
 
     const listHtml = filtered.map((t) => {
-      const maxBin = Math.max(1, ...t.bins);
-      const bars = t.bins.map((v) => {
-        const h = Math.max(10, Math.round((v / maxBin) * 100));
-        return `<div class="mini-bar ${v === maxBin ? 'peak' : ''}" style="height:${h}%"></div>`;
-      }).join('');
       const expanded = state.expandedTrackId === t.id;
+      const svgHtml = buildDensitySvg(t.bins, {
+        id: 'cr-' + t.id,
+        stroke: '#F3D179',
+        fillTop: 'rgba(212, 175, 55, 0.65)',
+        fillBot: 'rgba(212, 175, 55, 0.04)',
+        showPeak: true,
+        peakLabel: '★ ピーク'
+      });
       return `
         <div class="creator-track ${expanded ? 'expanded' : ''}">
           <div class="creator-track-head">
@@ -261,8 +353,8 @@
             </button>
           </div>
           <div class="heatmap-drawer">
-            <div style="font-size:0.74rem; color:var(--text-sub); margin-bottom:4px;">秒単位 感情ヒートマップ（ピーク箇所がゴールド表示）</div>
-            <div class="mini-graph">${bars}</div>
+            <div style="font-size:0.74rem; color:var(--text-sub); margin-bottom:4px;">秒単位 感情ヒートマップ</div>
+            <div class="kansei-svg-wrap">${svgHtml}</div>
           </div>
         </div>
       `;
@@ -347,7 +439,7 @@
         onReady: (ev) => {
           const dur = ev.target.getDuration();
           if (dur && dur > 0) state.player.duration = Math.floor(dur);
-          updateWaveProgress();
+          renderLiveDensity();
           try { ev.target.playVideo(); } catch (_) {}
         },
         onStateChange: (ev) => {
@@ -381,6 +473,7 @@
     state.player.listenedSec = 0;
     state.player.consumed = false;
     state.player.taps = [];
+    state.player.density = new Array(DENSITY_BINS).fill(0);
     state.player.playing = false;
     state.player.mode = 'youtube';
 
@@ -389,7 +482,10 @@
     document.getElementById('modeToggleBtn').textContent = 'デモ音源へ切替';
     document.getElementById('kizamuCounter').textContent = '0 回刻みました';
 
-    buildWaveform();
+    const hint = document.getElementById('kizamuHint');
+    if (hint) hint.classList.remove('hidden');
+
+    renderLiveDensity();
     document.getElementById('playerModal').classList.add('open');
     window.YugenVisuals.startFluid(state.theme);
     window.YugenSound.stopDemoLoop();
@@ -402,13 +498,13 @@
           state.player.sec = Math.floor(state.ytPlayer.getCurrentTime() || 0);
           state.player.listenedSec += 0.5;
           checkPlayConsume();
-          updateWaveProgress();
+          renderLiveDensity();
         }
       } else if (state.player.mode === 'demo' && state.player.playing) {
         state.player.sec += 0.5;
         state.player.listenedSec += 0.5;
         checkPlayConsume();
-        updateWaveProgress();
+        renderLiveDensity();
         if (state.player.sec >= state.player.duration) {
           finishAndSaveCard();
         }
@@ -427,31 +523,44 @@
     }
   }
 
-  function buildWaveform() {
-    const wrap = document.getElementById('waveWrap');
+  function renderLiveDensity() {
+    const wrap = document.getElementById('densityWrap');
     if (!wrap) return;
-    const heights = Array.from({ length: 30 }, (_, i) => 24 + ((i * 19 + 11) % 68));
-    wrap.innerHTML = heights.map((h, i) => `<div class="wave-bar" id="wb-${i}" style="height:${h}%"></div>`).join('');
-    updateWaveProgress();
-  }
-
-  function updateWaveProgress() {
     const dur = Math.max(1, state.player.duration);
     const sec = Math.floor(state.player.sec);
-    const ratio = Math.min(1, sec / dur);
-    const activeIdx = Math.floor(ratio * 30);
-    for (let i = 0; i < 30; i++) {
-      const bar = document.getElementById('wb-' + i);
-      if (bar) bar.classList.toggle('played', i <= activeIdx);
-    }
-    const fmt = (s) => `${Math.floor(s / 60)}:${String(Math.floor(s) % 60).padStart(2, '0')}`;
-    document.getElementById('timeNow').textContent = fmt(sec);
-    document.getElementById('timeTotal').textContent = fmt(dur);
+    const progress = Math.min(1, sec / dur);
+
+    wrap.innerHTML = buildDensitySvg(state.player.density, {
+      id: 'live',
+      progress,
+      minScale: 3.5,
+      stroke: '#F5C66C',
+      fillTop: 'rgba(245, 198, 108, 0.78)',
+      fillBot: 'rgba(245, 198, 108, 0.04)'
+    });
+
+    document.getElementById('timeNow').textContent = fmtTime(sec);
+    document.getElementById('timeTotal').textContent = fmtTime(dur);
+  }
+
+  function spawnRipple(zone, clientX, clientY) {
+    if (!zone) return;
+    const rect = zone.getBoundingClientRect();
+    const rip = document.createElement('span');
+    rip.className = 'tap-ripple';
+    rip.style.left = (clientX - rect.left) + 'px';
+    rip.style.top = (clientY - rect.top) + 'px';
+    zone.appendChild(rip);
+    setTimeout(() => rip.remove(), 580);
   }
 
   function handleKizamuTap(evt) {
     const t = state.player.track;
     if (!t) return;
+
+    const hint = document.getElementById('kizamuHint');
+    if (hint) hint.classList.add('hidden');
+
     let currentSec = Math.floor(state.player.sec);
     if (state.player.mode === 'youtube' && state.ytPlayer && typeof state.ytPlayer.getCurrentTime === 'function') {
       currentSec = Math.floor(state.ytPlayer.getCurrentTime() || 0);
@@ -461,19 +570,27 @@
     state.player.taps.push(currentSec);
     document.getElementById('kizamuCounter').textContent = `${state.player.taps.length} 回刻みました`;
 
+    // Add smooth Gaussian mountain bump around current timestamp
     const dur = Math.max(1, state.player.duration);
-    const barIdx = Math.min(29, Math.floor((currentSec / dur) * 30));
-    const bar = document.getElementById('wb-' + barIdx);
-    if (bar) bar.classList.add('marked');
+    const centerIdx = Math.min(DENSITY_BINS - 1, Math.floor((currentSec / dur) * DENSITY_BINS));
+    const kernel = [0.28, 0.68, 1.0, 0.68, 0.28];
+    for (let k = -2; k <= 2; k++) {
+      const idx = centerIdx + k;
+      if (idx >= 0 && idx < DENSITY_BINS) {
+        state.player.density[idx] += kernel[k + 2];
+      }
+    }
+    renderLiveDensity();
 
     window.YugenSound.playKizamu();
     if (navigator.vibrate) {
-      try { navigator.vibrate(18); } catch (_) {}
+      try { navigator.vibrate(16); } catch (_) {}
     }
 
     const x = evt && evt.clientX ? evt.clientX : window.innerWidth / 2;
     const y = evt && evt.clientY ? evt.clientY : window.innerHeight * 0.72;
     window.YugenVisuals.splashFluid(x, y, true);
+    spawnRipple(document.getElementById('kizamuZone'), x, y);
   }
 
   function closePlayer() {
@@ -489,20 +606,17 @@
     const t = state.player.track;
     if (t && state.player.taps.length > 0) {
       const dur = Math.max(1, state.player.duration);
-      const bins = Array(12).fill(0);
-      state.player.taps.forEach((s) => {
-        const b = Math.min(11, Math.floor((s / dur) * 12));
-        bins[b]++;
-      });
+      const bins = state.player.density.slice();
       const maxVal = Math.max(...bins);
       const peakIdx = bins.indexOf(maxVal);
-      const peakSec = Math.round((peakIdx + 0.5) * (dur / 12));
+      const peakSec = Math.round((peakIdx / (DENSITY_BINS - 1)) * dur);
       state.savedCards.unshift({
         id: 'card-' + Date.now(),
         title: t.title,
         artist: t.artist,
         genre: t.genre,
         youtubeId: t.youtubeId,
+        duration: dur,
         date: 'たった今',
         totalTaps: state.player.taps.length,
         bins,
@@ -514,7 +628,18 @@
     closePlayer();
   }
 
-   /* ---- Global Event Delegation ---- */
+  /* ---- Fluid Drag on Kizamu Zone ---- */
+  const kizamuZone = document.getElementById('kizamuZone');
+  if (kizamuZone) {
+    let dragging = false;
+    kizamuZone.addEventListener('pointerdown', () => { dragging = true; });
+    kizamuZone.addEventListener('pointermove', (e) => {
+      if (dragging) window.YugenVisuals.splashFluid(e.clientX, e.clientY, false);
+    });
+    window.addEventListener('pointerup', () => { dragging = false; });
+  }
+
+  /* ---- Global Event Delegation ---- */
   document.addEventListener('click', (e) => {
     const target = e.target.closest('[data-action]');
     if (!target) return;
@@ -543,15 +668,8 @@
       showToast('次回オススメへの反映度を更新しました');
       return;
     }
-    if (action === 'toggle-envelope') {
-      handleToggleEnvelope(target.dataset.id);
-      return;
-    }
-    if (action === 'open-player') {
-      e.stopPropagation();
-      openPlayer(target.dataset.id);
-      return;
-    }
+    if (action === 'toggle-envelope') { handleToggleEnvelope(target.dataset.id); return; }
+    if (action === 'open-player') { e.stopPropagation(); openPlayer(target.dataset.id); return; }
     if (action === 'close-player') { closePlayer(); return; }
     if (action === 'finish-card') { finishAndSaveCard(); return; }
     if (action === 'kizamu') { handleKizamuTap(e); return; }
@@ -578,7 +696,7 @@
         mountYouTubePlayer(state.player.track.youtubeId);
         target.textContent = 'デモ音源へ切替';
       }
-      updateWaveProgress();
+      renderLiveDensity();
       return;
     }
     if (action === 'copy-url') {
