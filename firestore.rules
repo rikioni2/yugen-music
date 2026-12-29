@@ -1,0 +1,181 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ===== 共通ヘルパー =====
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidYouTubeId(id) {
+      return id is string && id.matches('^[A-Za-z0-9_-]{11}$');
+    }
+
+    function isValidTrackCreate(data) {
+      return data.keys().hasAll([
+               'ownerUid',
+               'title',
+               'artistName',
+               'genres',
+               'moods',
+               'tags',
+               'genre',
+               'youtubeId',
+               'youtubeUrl',
+               'duration',
+               'note',
+               'boosted',
+               'deliveries',
+               'taps',
+               'createdAt',
+               'updatedAt'
+             ])
+          && data.keys().hasOnly([
+               'ownerUid',
+               'title',
+               'artistName',
+               'genres',
+               'moods',
+               'tags',
+               'genre',
+               'youtubeId',
+               'youtubeUrl',
+               'duration',
+               'note',
+               'boosted',
+               'deliveries',
+               'taps',
+               'createdAt',
+               'updatedAt'
+             ])
+          && data.ownerUid is string
+          && data.ownerUid == request.auth.uid
+          && data.title is string && data.title.size() >= 1 && data.title.size() <= 120
+          && data.artistName is string && data.artistName.size() >= 1 && data.artistName.size() <= 80
+          && data.genres is list && data.genres.size() <= 3
+          && data.moods is list && data.moods.size() <= 3
+          && data.tags is list && data.tags.size() >= 1 && data.tags.size() <= 3
+          && data.genre is string && data.genre.size() >= 1 && data.genre.size() <= 100
+          && isValidYouTubeId(data.youtubeId)
+          && data.youtubeUrl is string && data.youtubeUrl.size() >= 11 && data.youtubeUrl.size() <= 200
+          && data.duration is number && data.duration >= 1 && data.duration <= 7200
+          && data.note is string && data.note.size() <= 300
+          && data.boosted is bool
+          && data.deliveries == 0
+          && data.taps == 0
+          && data.createdAt == request.time
+          && data.updatedAt == request.time;
+    }
+
+    function isValidTrackOwnerUpdate() {
+      let data = request.resource.data;
+      let changed = data.diff(resource.data).affectedKeys();
+      return isSignedIn()
+          && resource.data.ownerUid == request.auth.uid
+          // 作成者UIDと作成日時の変更を禁止
+          && data.ownerUid == resource.data.ownerUid
+          && data.createdAt == resource.data.createdAt
+          // 許可する更新フィールドのみ（boosted切替および将来の曲メタ編集）
+          && changed.hasOnly([
+               'boosted',
+               'title',
+               'artistName',
+               'genres',
+               'moods',
+               'tags',
+               'genre',
+               'note',
+               'duration',
+               'updatedAt'
+             ])
+          && data.boosted is bool
+          && data.title is string && data.title.size() >= 1 && data.title.size() <= 120
+          && data.artistName is string && data.artistName.size() >= 1 && data.artistName.size() <= 80
+          && data.genres is list && data.genres.size() <= 3
+          && data.moods is list && data.moods.size() <= 3
+          && data.tags is list && data.tags.size() >= 1 && data.tags.size() <= 3
+          && data.genre is string && data.genre.size() >= 1 && data.genre.size() <= 100
+          && data.note is string && data.note.size() <= 300
+          && data.duration is number && data.duration >= 1 && data.duration <= 7200
+          && data.updatedAt == request.time;
+    }
+
+    function isValidKizamuLogCreate(data) {
+      return data.keys().hasAll([
+               'trackId',
+               'youtubeId',
+               'trackTitle',
+               'artistName',
+               'userUid',
+               'taps',
+               'bins',
+               'peakSec',
+               'totalTaps',
+               'duration',
+               'createdAt'
+             ])
+          && data.keys().hasOnly([
+               'trackId',
+               'youtubeId',
+               'trackTitle',
+               'artistName',
+               'userUid',
+               'taps',
+               'bins',
+               'peakSec',
+               'totalTaps',
+               'duration',
+               'createdAt'
+             ])
+          && data.trackId is string && data.trackId.size() >= 1 && data.trackId.size() <= 128
+          && isValidYouTubeId(data.youtubeId)
+          && data.trackTitle is string && data.trackTitle.size() <= 200
+          && data.artistName is string && data.artistName.size() <= 120
+          // ログイン時は本人のUID、未ログイン（ゲスト）時は null のみ許可（なりすまし防止）
+          && ((isSignedIn() && data.userUid == request.auth.uid)
+              || (!isSignedIn() && data.userUid == null))
+          && data.taps is list && data.taps.size() >= 1 && data.taps.size() <= 1000
+          && data.bins is list && data.bins.size() == 60
+          && data.duration is int && data.duration >= 1 && data.duration <= 7200
+          && data.peakSec is int && data.peakSec >= 0 && data.peakSec <= data.duration
+          && data.totalTaps is int && data.totalTaps == data.taps.size()
+          && data.createdAt == request.time;
+    }
+
+    // ===== 1. ユーザープロフィール ＆ 感性カード =====
+    match /users/{userId} {
+      allow read, write: if isOwner(userId);
+
+      match /cards/{cardId} {
+        allow read, write: if isOwner(userId);
+      }
+    }
+
+    // ===== 2. 楽曲データ =====
+    match /tracks/{trackId} {
+      allow read: if true;
+      allow create: if isSignedIn() && isValidTrackCreate(request.resource.data);
+      allow update: if isValidTrackOwnerUpdate();
+      allow delete: if isSignedIn() && resource.data.ownerUid == request.auth.uid;
+    }
+
+    // ===== 3. 刻みログ =====
+    match /kizamu_logs/{logId} {
+      // read はクリエイター画面（ログイン必須）からのみ呼ばれるため isSignedIn() に限定
+      allow read: if isSignedIn();
+      // create は未ログイン（ゲスト）リスナーからも呼ばれるため厳格なスキーマ検証を適用
+      allow create: if isValidKizamuLogCreate(request.resource.data);
+      allow update, delete: if false;
+    }
+
+    // ===== 4. その他すべてのパスを拒否 =====
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

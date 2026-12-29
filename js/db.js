@@ -373,16 +373,6 @@
     };
 
     const ref = await fb().db.collection('kizamu_logs').add(docData);
-
-    // Best-effort counter update on Firestore track document
-    if (docData.trackId && !docData.trackId.startsWith('track-') && !docData.trackId.startsWith('preview-')) {
-      fb().db.collection('tracks').doc(docData.trackId).update({
-        taps: fb().FieldValue.increment(taps.length),
-        deliveries: fb().FieldValue.increment(1),
-        updatedAt: fb().FieldValue.serverTimestamp()
-      }).catch(() => {});
-    }
-
     return { id: ref.id, data: docData };
   }
 
