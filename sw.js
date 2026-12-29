@@ -1,9 +1,11 @@
-const CACHE_NAME = 'yugen-music-v6';
+const CACHE_NAME = 'yugen-music-v7';
 const ASSETS = [
   '/',
   '/index.html',
   '/manifest.json',
   '/css/styles.css',
+  '/js/firebase-config.js',
+  '/js/db.js',
   '/js/data.js',
   '/js/sound.js',
   '/js/fluid.js',
@@ -13,6 +15,44 @@ const ASSETS = [
   '/icons/icon-192.png',
   '/icons/icon-512.png'
 ];
+
+const EXCLUDED_HOSTS = [
+  'googleapis.com',
+  'firebaseapp.com',
+  'firebaseio.com',
+  'firebasestorage.app',
+  'gstatic.com',
+  'accounts.google.com',
+  'youtube.com',
+  'ytimg.com',
+  'googlevideo.com'
+];
+
+function shouldBypassCache(requestUrl) {
+  let url;
+  try {
+    url = new URL(requestUrl);
+  } catch (_) {
+    return true;
+  }
+
+  // Firebase Auth reserved handler paths & non-http(s) schemes
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') return true;
+  if (url.pathname.startsWith('/__/')) return true;
+
+  // Exclude external API / Firebase / YouTube hosts
+  const host = url.hostname.toLowerCase();
+  if (EXCLUDED_HOSTS.some((domain) => host === domain || host.endsWith('.' + domain))) {
+    return true;
+  }
+
+  // Only cache same-origin static assets
+  if (url.origin !== self.location.origin) {
+    return true;
+  }
+
+  return false;
+}
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
@@ -32,6 +72,8 @@ self.addEventListener('activate', (event) => {
 
 self.addEventListener('fetch', (event) => {
   if (event.request.method !== 'GET') return;
+  if (shouldBypassCache(event.request.url)) return;
+
   event.respondWith(
     caches.match(event.request).then((cached) => {
       const networkFetch = fetch(event.request)

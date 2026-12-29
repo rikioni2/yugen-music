@@ -21,7 +21,13 @@
     <header class="app-header">
       <div class="header-top">
         <div class="brand-title"><span class="brand-dot"></span>有限ミュージック</div>
+        <div id="headerAuthArea" class="header-auth-area">
+          <button class="auth-pill" data-action="header-login">Googleログイン</button>
+        </div>
+      </div>
+      <div class="header-meta-row">
         <div id="countdownPill" class="countdown-pill">次回 21:00 まで --:--:--</div>
+        <div id="syncStatusPill" class="sync-pill">ゲスト（ローカル保存）</div>
       </div>
       <div class="theme-switcher">
         <button class="theme-btn active" data-action="set-theme" data-theme="calm">🌿 森と木</button>
@@ -59,6 +65,8 @@
           <h2>保存した感性カード</h2>
           <p>あなたが秒単位で刻んだ心の動きの記録です。お気に入りはYouTubeへ保存できます。</p>
         </div>
+
+        <div id="cardsAuthBanner"></div>
 
         <div class="influence-card">
           <div class="influence-head">
@@ -103,10 +111,10 @@
     <div class="player-ui">
       <div class="player-top">
         <button class="pill-dark" data-action="close-player">← 閉じる</button>
-        <button id="modeToggleBtn" class="pill-dark" data-action="toggle-player-mode">YouTube再生へ切替</button>
+        <button id="modeToggleBtn" class="pill-dark" data-action="toggle-player-mode">デモ音源へ切替</button>
       </div>
 
-            <div class="media-box">
+      <div class="media-box">
         <div id="ytPlayerHost" class="yt-frame"></div>
         <h3 id="playerTitle" class="player-track-title">Track Title</h3>
         <p id="playerSub" class="player-track-sub">Artist ・ Genre</p>
@@ -130,13 +138,39 @@
         <button class="pill-dark" data-action="toggle-kizamu-sound">刻み音：神聖モード</button>
         <button class="pill-dark" data-action="finish-card">カードに保存して終了</button>
       </div>
+    </div>
+  </div>
 
+  <!-- Cloud Save Prompt Modal (for Guest Listeners) -->
+  <div id="cloudPromptModal" class="overlay-modal" aria-hidden="true">
+    <div class="overlay-sheet">
+      <div class="overlay-badge">☁ クラウド保存</div>
+      <h3 class="overlay-title">感性カードをローカルに保存しました</h3>
+      <p class="overlay-desc">
+        Googleログインすると、この感性カードをクラウドに保存して他の端末からも閲覧・同期できます。
+      </p>
+      <div class="overlay-actions">
+        <button class="btn-primary-full" data-action="cloud-prompt-login">Googleでログインしてクラウド保存</button>
+        <button class="btn-ghost-full" data-action="cloud-prompt-dismiss">ローカル保存のまま閉じる</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Account Menu Modal (when logged in) -->
+  <div id="accountModal" class="overlay-modal" aria-hidden="true">
+    <div class="overlay-sheet">
+      <div id="accountModalBody"></div>
+    </div>
+  </div>
 
   <div id="toast" class="toast"></div>
 
   <script src="https://www.youtube.com/iframe_api"></script>
-  <script src="/js/data.js"></script>
-
+  <script src="https://www.gstatic.com/firebasejs/10.13.2/firebase-app-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/10.13.2/firebase-auth-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/10.13.2/firebase-firestore-compat.js"></script>
+  <script src="/js/firebase-config.js"></script>
+  <script src="/js/db.js"></script>
   <script src="/js/data.js"></script>
   <script src="/js/sound.js"></script>
   <script src="/js/fluid.js"></script>

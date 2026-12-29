@@ -1,7 +1,15 @@
 (function () {
-  const MAX_BOOST = 20;
+  const DB = window.YugenDB;
+  const MAX_BOOST = (DB && DB.MAX_BOOST) || 20;
+  const MAX_TAGS = (DB && DB.MAX_TAGS) || 3;
+  const GENRE_TAGS = (DB && DB.GENRE_TAGS) || [
+    'Electronic', 'Rock', 'Lo-Fi', 'Ambient', 'Acoustic', 'Experimental', 'J-Pop', 'IDM'
+  ];
+  const MOOD_TAGS = (DB && DB.MOOD_TAGS) || [
+    '深夜', '疾走感', '癒やし', '切ない', '中毒性', '壮大'
+  ];
   const PLAY_CONSUME_SEC = 15;
-  const DENSITY_BINS = 60;
+  const DENSITY_BINS = (DB && DB.DENSITY_BINS) || 60;
 
   const state = {
     tab: 'home',
@@ -10,12 +18,30 @@
     dailyTracks: JSON.parse(JSON.stringify(window.YUGEN_DATA.dailyTracks)),
     openEnvelopes: {},
     animatingEnvelopes: {},
-    savedCards: JSON.parse(JSON.stringify(window.YUGEN_DATA.initialSavedCards)),
-    creatorLoggedIn: false,
-    creatorTracks: JSON.parse(JSON.stringify(window.YUGEN_DATA.creatorTracks)),
+    savedCards: DB ? DB.getLocalCards() : JSON.parse(JSON.stringify(window.YUGEN_DATA.initialSavedCards)),
+    cardsLoading: false,
+    user: null,
+    userProfile: null,
+    authReady: false,
+    authBusy: false,
+    needsArtistNameSetup: false,
+    editingArtistName: false,
+    pendingCloudCard: null,
+    creatorTracks: [],
+    creatorLoading: false,
+    creatorSaving: false,
     creatorSearch: '',
     creatorFilter: 'all',
     expandedTrackId: null,
+    creatorForm: {
+      title: '',
+      artistName: '',
+      artistOverridden: false,
+      youtubeUrl: '',
+      note: '',
+      selectedGenres: [],
+      selectedMoods: []
+    },
     ytApiReady: false,
     ytPlayer: null,
     player: {
@@ -26,6 +52,7 @@
       duration: 60,
       listenedSec: 0,
       consumed: false,
+      saved: false,
       timer: null,
       taps: [],
       density: new Array(DENSITY_BINS).fill(0),
@@ -49,10 +76,32 @@
 
   const fmtTime = (s) => `${Math.floor(s / 60)}:${String(Math.floor(s) % 60).padStart(2, '0')}`;
 
+  function esc(str) {
+    return String(str == null ? '' : str)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  }
+
   function extractYouTubeId(urlOrId) {
-    if (!urlOrId) return 'jfKfPfyJRdk';
-    const m = urlOrId.match(/(?:v=|youtu\.be\/|embed\/)([A-Za-z0-9_-]{11})/);
-    return m ? m[1] : urlOrId.slice(0, 11);
+    if (DB && typeof DB.extractYouTubeId === 'function') {
+      return DB.extractYouTubeId(urlOrId);
+    }
+    if (!urlOrId) return null;
+    const m = String(urlOrId).match(/(?:v=|youtu\.be\/|embed\/|shorts\/|live\/)([A-Za-z0-9_-]{11})/);
+    return m ? m[1] : null;
+  }
+
+  function getDefaultArtistName() {
+    if (state.userProfile && state.userProfile.artistName) {
+      return state.userProfile.artistName;
+    }
+    if (state.user && state.user.displayName) {
+      return state.user.displayName;
+    }
+    return '';
   }
 
   let toastTimer = null;
@@ -62,13 +111,14 @@
     el.textContent = msg;
     el.classList.add('show');
     clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => el.classList.remove('show'), 2600);
+    toastTimer = setTimeout(() => el.classList.remove('show'), 2800);
   }
 
   /* ---- Extract TOP 3 Peak Timestamps ---- */
   function extractTopPeaks(bins, duration, count) {
     const dur = Math.max(1, duration || 60);
     const n = bins.length;
+    if (n === 0) return [];
     const minGap = Math.max(2, Math.floor(n / 10));
     const candidates = bins.map((v, i) => ({ idx: i, val: v }))
       .filter((x) => x.val > 0)
@@ -99,21 +149,21 @@
   /* ---- Sharp Mountain Density SVG Builder ---- */
   function buildDensitySvg(bins, options) {
     const opts = options || {};
+    const safeBins = Array.isArray(bins) && bins.length >= 2 ? bins : new Array(DENSITY_BINS).fill(0);
     const W = 320;
     const H = 76;
     const padTop = 14;
     const baseLine = H - 4;
     const usableH = baseLine - padTop;
-    const n = bins.length;
-    const maxVal = Math.max(opts.minScale || 1, ...bins);
+    const n = safeBins.length;
+    const maxVal = Math.max(opts.minScale || 1, ...safeBins);
 
-    const pts = bins.map((v, i) => {
+    const pts = safeBins.map((v, i) => {
       const x = (i / Math.max(1, n - 1)) * W;
       const y = baseLine - (v / maxVal) * usableH;
       return { x, y, v };
     });
 
-    // Crisp polyline-like curve for sharp peak visibility
     let lineD = `M ${pts[0].x.toFixed(1)} ${pts[0].y.toFixed(1)}`;
     for (let i = 1; i < pts.length; i++) {
       const prev = pts[i - 1];
@@ -123,12 +173,11 @@
     }
     const areaD = `${lineD} L ${W} ${baseLine} L 0 ${baseLine} Z`;
 
-    const gradId = 'dg-' + (opts.id || 'live');
+    const gradId = 'dg-' + String(opts.id || 'live').replace(/[^A-Za-z0-9_-]/g, '');
     const strokeCol = opts.stroke || '#F5C66C';
     const fillTop = opts.fillTop || 'rgba(245, 198, 108, 0.85)';
     const fillBot = opts.fillBot || 'rgba(245, 198, 108, 0.05)';
 
-    // Subtle vertical grid lines at 25%, 50%, 75%
     const gridHtml = [0.25, 0.5, 0.75].map((r) => {
       const gx = (W * r).toFixed(1);
       return `<line x1="${gx}" y1="4" x2="${gx}" y2="${baseLine}" stroke="rgba(160,160,160,0.18)" stroke-width="1" stroke-dasharray="2 3" />`;
@@ -146,16 +195,16 @@
 
     let peakHtml = '';
     if (opts.showPeak) {
-      const actualMax = Math.max(...bins);
+      const actualMax = Math.max(...safeBins);
       if (actualMax > 0) {
-        const pIdx = bins.indexOf(actualMax);
+        const pIdx = safeBins.indexOf(actualMax);
         const p = pts[pIdx];
         const labelX = Math.max(44, Math.min(W - 44, p.x));
         const labelText = opts.peakLabel || '★ 最高潮';
         peakHtml = `
           <line x1="${p.x.toFixed(1)}" y1="${p.y.toFixed(1)}" x2="${p.x.toFixed(1)}" y2="${baseLine}" stroke="${strokeCol}" stroke-width="1.2" stroke-dasharray="2 2" opacity="0.8" />
           <circle cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="4" fill="${strokeCol}" stroke="#fff" stroke-width="1.5" />
-          <text x="${labelX.toFixed(1)}" y="11" text-anchor="middle" font-size="9.5" font-weight="800" fill="${strokeCol}">${labelText}</text>
+          <text x="${labelX.toFixed(1)}" y="11" text-anchor="middle" font-size="9.5" font-weight="800" fill="${strokeCol}">${esc(labelText)}</text>
         `;
       }
     }
@@ -220,6 +269,359 @@
     document.querySelectorAll('[data-scrub-graph]').forEach(hideGraphScrub);
   });
 
+  /* ---- Header Auth UI & Modals ---- */
+  function renderHeaderAuth() {
+    const area = document.getElementById('headerAuthArea');
+    const syncPill = document.getElementById('syncStatusPill');
+
+    if (area) {
+      if (state.user) {
+        const displayName = getDefaultArtistName() || 'アカウント';
+        const initial = displayName.slice(0, 1).toUpperCase();
+        const avatarHtml = state.user.photoURL
+          ? `<img class="auth-avatar" src="${esc(state.user.photoURL)}" alt="" referrerpolicy="no-referrer" />`
+          : `<span class="auth-avatar-fallback">${esc(initial)}</span>`;
+
+        area.innerHTML = `
+          <button class="auth-pill logged-in" data-action="open-account-modal" title="アカウント設定">
+            ${avatarHtml}
+            <span class="auth-pill-name">${esc(displayName)}</span>
+          </button>
+        `;
+      } else {
+        area.innerHTML = `
+          <button class="auth-pill" data-action="header-login">
+            ${state.authBusy ? 'ログイン中…' : 'Googleログイン'}
+          </button>
+        `;
+      }
+    }
+
+    if (syncPill) {
+      if (state.user) {
+        syncPill.textContent = '☁ クラウド同期中';
+        syncPill.classList.add('synced');
+      } else {
+        syncPill.textContent = 'ゲスト（ローカル保存）';
+        syncPill.classList.remove('synced');
+      }
+    }
+  }
+
+  function openCloudPromptModal() {
+    const modal = document.getElementById('cloudPromptModal');
+    if (modal) {
+      modal.classList.add('open');
+      modal.setAttribute('aria-hidden', 'false');
+    }
+  }
+
+  function closeCloudPromptModal() {
+    const modal = document.getElementById('cloudPromptModal');
+    if (modal) {
+      modal.classList.remove('open');
+      modal.setAttribute('aria-hidden', 'true');
+    }
+  }
+
+  function openAccountModal() {
+    if (!state.user) return;
+    const modal = document.getElementById('accountModal');
+    const body = document.getElementById('accountModalBody');
+    if (!modal || !body) return;
+
+    const artistName = (state.userProfile && state.userProfile.artistName) || '';
+    const displayName = state.user.displayName || 'Googleユーザー';
+    const avatarHtml = state.user.photoURL
+      ? `<img class="account-avatar-lg" src="${esc(state.user.photoURL)}" alt="" referrerpolicy="no-referrer" />`
+      : `<span class="auth-avatar-fallback" style="width:44px;height:44px;font-size:1rem;">${esc(displayName.slice(0, 1))}</span>`;
+
+    body.innerHTML = `
+      <div class="overlay-badge">☁ Googleアカウント連携中</div>
+      <div class="account-profile">
+        ${avatarHtml}
+        <div style="min-width:0;">
+          <div class="account-name">${esc(artistName || displayName)}</div>
+          <div class="account-email">${esc(state.user.email || '')}</div>
+        </div>
+      </div>
+      <div class="form-field-group" style="margin-bottom:14px;">
+        <label class="form-label" for="modalArtistNameInput">
+          <span>アーティスト名（活動名）</span>
+          <span class="form-label-accent">${artistName ? '設定済み' : '未設定'}</span>
+        </label>
+        <div class="profile-edit-row">
+          <input id="modalArtistNameInput" class="input-field" placeholder="例：RiKMoT" value="${esc(artistName || displayName)}" />
+          <button class="btn-gold-sm" data-action="save-modal-artist-name">保存</button>
+        </div>
+      </div>
+      <div class="overlay-actions">
+        <button class="btn-ghost-full" data-action="logout" style="color:#E87C7C;">ログアウト</button>
+        <button class="btn-ghost-full" data-action="close-account-modal">閉じる</button>
+      </div>
+    `;
+
+    modal.classList.add('open');
+    modal.setAttribute('aria-hidden', 'false');
+  }
+
+  function closeAccountModal() {
+    const modal = document.getElementById('accountModal');
+    if (modal) {
+      modal.classList.remove('open');
+      modal.setAttribute('aria-hidden', 'true');
+    }
+  }
+
+  /* ---- Auth Flows & Firestore Loaders ---- */
+  async function handleGoogleLogin(options) {
+    const opts = options || {};
+    if (!DB || !DB.isAvailable()) {
+      showToast('Firebaseを読み込めませんでした。通信環境を確認してください');
+      return null;
+    }
+    if (state.authBusy) return null;
+    state.authBusy = true;
+    renderHeaderAuth();
+    if (state.tab === 'creator') renderCreator();
+
+    try {
+      const user = await DB.signInWithGoogle();
+      if (!opts.silentToast) {
+        showToast(`${user.displayName || 'Googleアカウント'} でログインしました`);
+      }
+      return user;
+    } catch (err) {
+      console.error('[Auth] Google sign-in error:', err);
+      showToast(DB.formatAuthError(err));
+      return null;
+    } finally {
+      state.authBusy = false;
+      renderHeaderAuth();
+      if (state.tab === 'creator') renderCreator();
+    }
+  }
+
+  async function handleLogout() {
+    if (!DB || !DB.isAvailable()) return;
+    try {
+      await DB.signOut();
+      closeAccountModal();
+      showToast('ログアウトしました');
+    } catch (err) {
+      console.error('[Auth] Sign-out error:', err);
+      showToast('ログアウトに失敗しました');
+    }
+  }
+
+  async function loadSavedCards() {
+    if (!DB) return;
+    state.cardsLoading = true;
+    renderSavedCards();
+
+    try {
+      if (state.user) {
+        state.savedCards = await DB.getKanseiCards(state.user.uid);
+      } else {
+        state.savedCards = DB.getLocalCards();
+      }
+    } catch (err) {
+      console.error('[Cards] Failed to load cards:', err);
+      state.savedCards = DB.getLocalCards();
+      showToast('クラウド感性カードの読み込みに失敗したためローカル表示に切替えました');
+    } finally {
+      state.cardsLoading = false;
+      renderSavedCards();
+    }
+  }
+
+  async function loadDailyTracksFromFirestore() {
+    if (!DB || !DB.isAvailable()) return;
+    try {
+      const publicTracks = await DB.getPublicTracks(20);
+      if (!publicTracks || publicTracks.length === 0) return;
+
+      const base = JSON.parse(JSON.stringify(window.YUGEN_DATA.dailyTracks));
+      const existingPlays = {};
+      state.dailyTracks.forEach((t) => { existingPlays[t.id] = t.playsLeft; });
+
+      // Prioritize boosted tracks for Main/Sub, newest track for Spice slot guarantee
+      const boosted = publicTracks.filter((t) => t.boosted);
+      const newest = publicTracks[0];
+      const usedIds = new Set();
+
+      const pickTrack = (preferredList) => {
+        for (const item of preferredList) {
+          if (item && item.youtubeId && !usedIds.has(item.id)) {
+            usedIds.add(item.id);
+            return item;
+          }
+        }
+        return null;
+      };
+
+      // Slot 2 (index 2): スパイス枠 -> newest registered track
+      const spicePick = pickTrack([newest].concat(publicTracks));
+      // Slot 0 (index 0): メイン枠 -> boosted if available
+      const mainPick = boosted.length > 0 ? pickTrack(boosted) : null;
+      // Slot 1 (index 1): サブ枠 -> next boosted or public track
+      const subPick = publicTracks.length >= 2 ? pickTrack(boosted.concat(publicTracks)) : null;
+
+      const mapping = [mainPick, subPick, spicePick];
+      state.dailyTracks = base.map((slotDefault, idx) => {
+        const picked = mapping[idx];
+        if (!picked) {
+          if (typeof existingPlays[slotDefault.id] === 'number') {
+            slotDefault.playsLeft = existingPlays[slotDefault.id];
+          }
+          return slotDefault;
+        }
+        return {
+          id: picked.id,
+          slot: slotDefault.slot,
+          slotSub: slotDefault.slotSub,
+          icon: slotDefault.icon,
+          title: picked.title,
+          artist: picked.artistName,
+          genre: picked.genre,
+          duration: picked.duration || 180,
+          playsLeft: typeof existingPlays[picked.id] === 'number' ? existingPlays[picked.id] : 3,
+          youtubeId: picked.youtubeId,
+          note: picked.note || `${picked.artistName} が登録した注目トラック（${picked.genre}）`
+        };
+      });
+
+      renderEnvelopes();
+    } catch (err) {
+      // Fallback silently to default YUGEN_DATA.dailyTracks if tracks read is restricted or offline
+      console.warn('[DailyTracks] Using fallback daily tracks:', err && err.message ? err.message : err);
+    }
+  }
+
+  async function loadCreatorData() {
+    if (!state.user || !DB || !DB.isAvailable()) {
+      state.creatorTracks = [];
+      return;
+    }
+
+    state.creatorLoading = true;
+    if (state.tab === 'creator') renderCreator();
+
+    try {
+      const tracks = await DB.getCreatorTracks(state.user.uid);
+      if (tracks.length > 0) {
+        try {
+          const aggMap = await DB.getKizamuAggregationsForTracks(tracks);
+          tracks.forEach((t) => {
+            const agg = aggMap[t.id];
+            if (agg) {
+              t.bins = agg.bins;
+              t.taps = agg.totalTaps;
+              t.logCount = agg.logCount;
+              t.peakSec = agg.peakSec;
+              if (agg.logCount > 0 && agg.duration) {
+                t.duration = agg.duration;
+              }
+            }
+          });
+        } catch (aggErr) {
+          console.warn('[Creator] Failed to aggregate kizamu_logs:', aggErr);
+        }
+      }
+      state.creatorTracks = tracks;
+    } catch (err) {
+      console.error('[Creator] Failed to load creator tracks:', err);
+      showToast('楽曲データの読み込みに失敗しました');
+    } finally {
+      state.creatorLoading = false;
+      if (state.tab === 'creator') renderCreator();
+    }
+  }
+
+  async function refreshTrackHeatmap(trackId) {
+    if (!DB || !DB.isAvailable() || !trackId) return;
+    const track = state.creatorTracks.find((t) => t.id === trackId);
+    if (!track) return;
+
+    try {
+      const agg = await DB.getKizamuAggregationForTrack(trackId, track.duration || 180);
+      track.bins = agg.bins;
+      track.taps = agg.totalTaps;
+      track.logCount = agg.logCount;
+      track.peakSec = agg.peakSec;
+      if (agg.logCount > 0 && agg.duration) {
+        track.duration = agg.duration;
+      }
+      if (state.tab === 'creator') renderCreator();
+    } catch (err) {
+      console.warn('[Heatmap] Refresh failed:', err);
+    }
+  }
+
+  async function handleAuthUserChange(user) {
+    state.authReady = true;
+    state.user = user || null;
+
+    if (!user) {
+      state.userProfile = null;
+      state.needsArtistNameSetup = false;
+      state.editingArtistName = false;
+      state.creatorTracks = [];
+      state.creatorForm.artistName = '';
+      state.creatorForm.artistOverridden = false;
+      renderHeaderAuth();
+      await loadSavedCards();
+      if (state.tab === 'creator') renderCreator();
+      return;
+    }
+
+    renderHeaderAuth();
+
+    try {
+      const { profile, needsArtistNameSetup } = await DB.ensureUserProfile(user);
+      state.userProfile = profile;
+      state.needsArtistNameSetup = needsArtistNameSetup;
+
+      if (profile && profile.influence) {
+        state.influence = profile.influence;
+        try { localStorage.setItem('yugen_influence', state.influence); } catch (_) {}
+        syncInfluenceUI();
+      }
+
+      if (!state.creatorForm.artistOverridden) {
+        state.creatorForm.artistName = getDefaultArtistName();
+      }
+    } catch (err) {
+      console.error('[Profile] ensureUserProfile failed:', err);
+      if (!state.creatorForm.artistOverridden) {
+        state.creatorForm.artistName = user.displayName || '';
+      }
+    }
+
+    renderHeaderAuth();
+
+    // If user just signed in from the guest cloud-save prompt, save the pending card to Firestore
+    if (state.pendingCloudCard) {
+      const cardToUpload = state.pendingCloudCard;
+      state.pendingCloudCard = null;
+      closeCloudPromptModal();
+      try {
+        await DB.saveKanseiCard(user.uid, cardToUpload);
+        showToast('感性カードをクラウドに保存しました！');
+      } catch (err) {
+        console.error('[Cards] Pending card upload failed:', err);
+        showToast('クラウド保存に失敗しました');
+      }
+    }
+
+    await Promise.all([
+      loadSavedCards(),
+      loadCreatorData()
+    ]);
+
+    if (state.tab === 'creator') renderCreator();
+  }
+
   /* ---- Theme & Countdown ---- */
   function applyTheme() {
     document.body.classList.remove('theme-calm', 'theme-cute', 'theme-futuristic', 'mode-creator');
@@ -260,29 +662,29 @@
     container.innerHTML = state.dailyTracks.map((t) => {
       const isOpen = !!state.openEnvelopes[t.id];
       return `
-        <div class="envelope-wrapper ${isOpen ? 'is-open is-spinning' : ''}" id="env-${t.id}" data-track-id="${t.id}">
-          <div class="envelope-stage" data-action="toggle-envelope" data-id="${t.id}">
+        <div class="envelope-wrapper ${isOpen ? 'is-open is-spinning' : ''}" id="env-${esc(t.id)}" data-track-id="${esc(t.id)}">
+          <div class="envelope-stage" data-action="toggle-envelope" data-id="${esc(t.id)}">
             <div class="env-back"></div>
             <span class="cyber-status">${isOpen ? 'UNLOCKED' : 'ENCRYPTED // 21:00'}</span>
 
             <div class="env-vinyl">
               <div class="env-vinyl-label">
-                <span>${t.icon}</span>
-                <span>${t.slot.replace('枠', '')}</span>
+                <span>${esc(t.icon)}</span>
+                <span>${esc(t.slot.replace('枠', ''))}</span>
               </div>
             </div>
 
             <div class="env-card" data-action="noop">
               <div class="env-card-top">
-                <span class="slot-badge">${t.icon} ${t.slot}｜${t.slotSub}</span>
-                <span class="genre-badge">${t.genre}</span>
+                <span class="slot-badge">${esc(t.icon)} ${esc(t.slot)}｜${esc(t.slotSub)}</span>
+                <span class="genre-badge">${esc(t.genre)}</span>
               </div>
-              <h3 class="env-card-title">${t.title}</h3>
-              <p class="env-card-artist">${t.artist}</p>
-              <p class="env-card-note">${t.note}</p>
+              <h3 class="env-card-title">${esc(t.title)}</h3>
+              <p class="env-card-artist">${esc(t.artist)}</p>
+              <p class="env-card-note">${esc(t.note)}</p>
               <div class="env-card-foot">
                 <span class="plays-left">残り再生: ${t.playsLeft}回</span>
-                <button class="listen-btn" data-action="open-player" data-id="${t.id}">
+                <button class="listen-btn" data-action="open-player" data-id="${esc(t.id)}">
                   ▶ この曲を聴く
                 </button>
               </div>
@@ -291,15 +693,15 @@
             <div class="env-front">
               <div class="env-front-meta">
                 <div>
-                  <div class="env-slot-title">${t.icon} ${t.slot}｜${t.slotSub}</div>
-                  <div class="env-slot-sub">${t.genre} ・ 残り${t.playsLeft}回</div>
+                  <div class="env-slot-title">${esc(t.icon)} ${esc(t.slot)}｜${esc(t.slotSub)}</div>
+                  <div class="env-slot-sub">${esc(t.genre)} ・ 残り${t.playsLeft}回</div>
                 </div>
                 <span class="env-tap-hint">${isOpen ? 'タップでしまう' : 'タップで開封'}</span>
               </div>
             </div>
 
             <div class="env-flap"></div>
-            <div class="env-seal">${t.icon}</div>
+            <div class="env-seal">${esc(t.icon)}</div>
           </div>
         </div>
       `;
@@ -356,10 +758,10 @@
         ${peaks.map((p, i) => `
           <button class="peak-chip ${i === 0 ? 'rank-1' : ''}"
             data-action="seek-preview"
-            data-yt="${meta.youtubeId}"
-            data-title="${meta.title}"
-            data-artist="${meta.artist}"
-            data-genre="${meta.genre}"
+            data-yt="${esc(meta.youtubeId)}"
+            data-title="${esc(meta.title)}"
+            data-artist="${esc(meta.artist)}"
+            data-genre="${esc(meta.genre)}"
             data-duration="${duration}"
             data-sec="${p.sec}">
             ${medals[i]} ${fmtTime(p.sec)} (${p.taps}刻み) ▶
@@ -371,8 +773,41 @@
 
   /* ---- Render Saved Kansei Cards ---- */
   function renderSavedCards() {
+    const banner = document.getElementById('cardsAuthBanner');
+    if (banner) {
+      if (!state.user) {
+        banner.innerHTML = `
+          <div class="cloud-banner">
+            <div class="cloud-banner-text">
+              <strong>☁ クラウド保存に切り替えられます</strong>
+              未ログイン時はこの端末（localStorage）に保存されます。Googleログインでクラウド同期が可能です。
+            </div>
+            <button class="cloud-banner-btn" data-action="cards-login">ログイン</button>
+          </div>
+        `;
+      } else {
+        banner.innerHTML = '';
+      }
+    }
+
     const el = document.getElementById('savedCardsList');
     if (!el) return;
+
+    if (state.cardsLoading) {
+      el.innerHTML = `<div class="empty-state-box">感性カードを読み込み中…</div>`;
+      return;
+    }
+
+    if (!state.savedCards || state.savedCards.length === 0) {
+      el.innerHTML = `
+        <div class="empty-state-box">
+          まだ保存された感性カードがありません。<br />
+          「今日の3曲」から楽曲を聴いて、心が動いた瞬間を刻んでみましょう。
+        </div>
+      `;
+      return;
+    }
+
     el.innerHTML = state.savedCards.map((c) => {
       const dur = c.duration || 60;
       const ytUrl = `https://www.youtube.com/watch?v=${c.youtubeId}`;
@@ -390,12 +825,13 @@
         artist: c.artist,
         genre: c.genre
       });
+      const sourceLabel = c.source === 'cloud' ? ' ・ ☁ クラウド' : (c.source === 'local' ? ' ・ 端末保存' : '');
       return `
         <article class="kansei-card">
           <div class="kansei-head">
             <div>
-              <h3 class="kansei-title">${c.title}</h3>
-              <div class="kansei-meta">${c.artist} ・ ${c.genre} ・ ${c.date}</div>
+              <h3 class="kansei-title">${esc(c.title)}</h3>
+              <div class="kansei-meta">${esc(c.artist)} ・ ${esc(c.genre)} ・ ${esc(c.date)}${sourceLabel}</div>
             </div>
             <span class="kansei-count">✦ ${c.totalTaps}刻み</span>
           </div>
@@ -404,10 +840,10 @@
             ${buildTimeTicksHtml(dur)}
           </div>
           <div class="kansei-meta">盛り上がりTOP3（タップで2秒前から再生）：</div>
-          ${chipsHtml}
+          ${chipsHtml || '<div class="kansei-meta" style="margin-top:4px;">ピークデータなし</div>'}
           <div class="kansei-actions">
-            <a class="btn-outline" href="${ytUrl}" target="_blank" rel="noopener">YouTubeで開く・保存</a>
-            <button class="btn-outline" data-action="copy-url" data-url="${ytUrl}">URLコピー</button>
+            <a class="btn-outline" href="${esc(ytUrl)}" target="_blank" rel="noopener">YouTubeで開く・保存</a>
+            <button class="btn-outline" data-action="copy-url" data-url="${esc(ytUrl)}">URLコピー</button>
           </div>
         </article>
       `;
@@ -419,79 +855,232 @@
     const root = document.getElementById('creatorRoot');
     if (!root) return;
 
-    if (!state.creatorLoggedIn) {
+    if (!state.user) {
       root.innerHTML = `
         <div class="creator-box">
           <h3>クリエイタースタジオへログイン</h3>
           <p style="font-size:0.8rem; color:var(--text-sub); line-height:1.55; margin:0 0 14px;">
-            YouTubeチャンネルと同じGoogleアカウントでログインすると、楽曲URLの登録や秒単位の感情ヒートマップ確認ができます。
+            Googleアカウントでログインすると、アーティストプロフィールの設定、YouTube楽曲の登録、およびFirestore上の秒単位感情ヒートマップ分析が利用できます。
           </p>
-          <button class="google-btn" data-action="creator-login">Googleアカウントでログイン（デモ）</button>
+          <button class="google-btn" data-action="creator-login" ${state.authBusy ? 'disabled' : ''}>
+            ${state.authBusy ? 'Googleログイン処理中…' : 'Googleアカウントでログイン'}
+          </button>
         </div>
       `;
       return;
     }
 
+    const profileArtistName = (state.userProfile && state.userProfile.artistName) || '';
+    const displayName = state.user.displayName || 'Creator';
+    const avatarHtml = state.user.photoURL
+      ? `<img class="profile-avatar" src="${esc(state.user.photoURL)}" alt="" referrerpolicy="no-referrer" />`
+      : `<span class="auth-avatar-fallback" style="width:40px;height:40px;font-size:0.95rem;">${esc((profileArtistName || displayName).slice(0, 1))}</span>`;
+
+    const showProfileEditor = state.needsArtistNameSetup || state.editingArtistName;
+    const profileHtml = `
+      <div class="creator-box profile-card">
+        <h3>アーティストプロフィール</h3>
+        ${state.needsArtistNameSetup ? `
+          <div class="profile-setup-alert">
+            初回ログインありがとうございます！楽曲登録に使われる<strong>アーティスト名（活動名）</strong>を設定してください。
+          </div>
+        ` : ''}
+        <div class="profile-row">
+          <div class="profile-user">
+            ${avatarHtml}
+            <div style="min-width:0;">
+              <div class="profile-name">${esc(profileArtistName || '活動名未設定（' + displayName + '）')}</div>
+              <div class="profile-sub">${esc(state.user.email || '')}</div>
+            </div>
+          </div>
+          <div style="display:flex; gap:6px; flex-shrink:0;">
+            ${!showProfileEditor ? `<button class="btn-subtle-sm" data-action="edit-artist-name">編集</button>` : ''}
+            <button class="btn-subtle-sm" data-action="logout">ログアウト</button>
+          </div>
+        </div>
+        ${showProfileEditor ? `
+          <div class="profile-edit-row">
+            <input id="artistProfileInput" class="input-field" placeholder="アーティスト名（例：RiKMoT）" value="${esc(profileArtistName || displayName)}" />
+            <button class="btn-gold-sm" data-action="save-artist-name">保存</button>
+            ${!state.needsArtistNameSetup ? `<button class="btn-subtle-sm" data-action="cancel-edit-artist-name">取消</button>` : ''}
+          </div>
+        ` : ''}
+      </div>
+    `;
+
+    // Tag Picker state
+    const totalSelectedTags = state.creatorForm.selectedGenres.length + state.creatorForm.selectedMoods.length;
+    const atTagLimit = totalSelectedTags >= MAX_TAGS;
+
+    const genreChipsHtml = GENRE_TAGS.map((tag) => {
+      const sel = state.creatorForm.selectedGenres.includes(tag);
+      const dim = !sel && atTagLimit ? 'dimmed' : '';
+      return `
+        <button type="button" class="tag-chip ${sel ? 'selected' : ''} ${dim}"
+          data-action="toggle-tag" data-group="genre" data-tag="${esc(tag)}">
+          ${sel ? '✓ ' : ''}${esc(tag)}
+        </button>
+      `;
+    }).join('');
+
+    const moodChipsHtml = MOOD_TAGS.map((tag) => {
+      const sel = state.creatorForm.selectedMoods.includes(tag);
+      const dim = !sel && atTagLimit ? 'dimmed' : '';
+      return `
+        <button type="button" class="tag-chip mood ${sel ? 'selected' : ''} ${dim}"
+          data-action="toggle-tag" data-group="mood" data-tag="${esc(tag)}">
+          ${sel ? '✓ ' : ''}${esc(tag)}
+        </button>
+      `;
+    }).join('');
+
+    // YouTube URL validation preview
+    const urlVal = state.creatorForm.youtubeUrl.trim();
+    const detectedYtId = extractYouTubeId(urlVal);
+    let ytHintClass = '';
+    let ytHintText = 'YouTube URLから11文字の動画IDを自動抽出します';
+    if (urlVal) {
+      if (detectedYtId) {
+        ytHintClass = 'ok';
+        ytHintText = `✓ 動画IDを抽出しました: ${detectedYtId}`;
+      } else {
+        ytHintClass = 'err';
+        ytHintText = '有効なYouTube URL（watch?v= / youtu.be/ 等）を入力してください';
+      }
+    }
+
     const boostCount = state.creatorTracks.filter((t) => t.boosted).length;
     const filtered = state.creatorTracks.filter((t) => {
       const q = state.creatorSearch.trim().toLowerCase();
-      const matchQ = !q || t.title.toLowerCase().includes(q) || t.genre.toLowerCase().includes(q);
+      const matchQ = !q
+        || t.title.toLowerCase().includes(q)
+        || t.genre.toLowerCase().includes(q)
+        || (t.artistName || '').toLowerCase().includes(q);
       const matchF = state.creatorFilter === 'all'
         || (state.creatorFilter === 'boosted' && t.boosted)
         || (state.creatorFilter === 'normal' && !t.boosted);
       return matchQ && matchF;
     });
 
-    const listHtml = filtered.map((t) => {
-      const expanded = state.expandedTrackId === t.id;
-      const dur = t.duration || 180;
-      const ytId = extractYouTubeId(t.youtubeUrl);
-      const svgHtml = buildDensitySvg(t.bins, {
-        id: 'cr-' + t.id,
-        stroke: '#F3D179',
-        fillTop: 'rgba(212, 175, 55, 0.72)',
-        fillBot: 'rgba(212, 175, 55, 0.04)',
-        showPeak: true,
-        peakLabel: '★ 最多反応'
-      });
-      const chipsHtml = buildPeakChipsHtml(t.bins, dur, {
-        youtubeId: ytId,
-        title: t.title,
-        artist: 'Creator Studio',
-        genre: t.genre
-      });
-      return `
-        <div class="creator-track ${expanded ? 'expanded' : ''}">
-          <div class="creator-track-head">
-            <div style="cursor:pointer; flex:1;" data-action="toggle-heatmap" data-id="${t.id}">
-              <div class="creator-track-title">${t.title}</div>
-              <div class="creator-track-sub">${t.genre} ・ 配信 ${t.deliveries}回 ・ ✦ ${t.taps}刻み</div>
+    const listHtml = state.creatorLoading
+      ? `<div class="empty-state-box">Firestoreから楽曲と刻み集計を読み込み中…</div>`
+      : filtered.map((t) => {
+          const expanded = state.expandedTrackId === t.id;
+          const dur = t.duration || 180;
+          const ytId = t.youtubeId || extractYouTubeId(t.youtubeUrl) || '';
+          const hasKizamu = t.taps > 0;
+          const svgHtml = buildDensitySvg(t.bins, {
+            id: 'cr-' + t.id,
+            stroke: '#F3D179',
+            fillTop: 'rgba(212, 175, 55, 0.72)',
+            fillBot: 'rgba(212, 175, 55, 0.04)',
+            showPeak: hasKizamu,
+            peakLabel: hasKizamu ? `★ ${fmtTime(t.peakSec)} 最多反応` : ''
+          });
+          const chipsHtml = buildPeakChipsHtml(t.bins, dur, {
+            youtubeId: ytId,
+            title: t.title,
+            artist: t.artistName || profileArtistName || displayName,
+            genre: t.genre
+          });
+          const tagsHtml = (t.tags && t.tags.length > 0)
+            ? `<div class="creator-tags-row">${t.tags.map((tg) => `<span class="creator-tag-pill">${esc(tg)}</span>`).join('')}</div>`
+            : '';
+
+          return `
+            <div class="creator-track ${expanded ? 'expanded' : ''}">
+              <div class="creator-track-head">
+                <div style="cursor:pointer; flex:1; min-width:0;" data-action="toggle-heatmap" data-id="${esc(t.id)}">
+                  <div class="creator-track-title">${esc(t.title)}</div>
+                  <div class="creator-track-sub">
+                    ${esc(t.artistName || profileArtistName || displayName)} ・ ログ ${t.logCount || 0}件 ・ ✦ ${t.taps || 0}刻み
+                  </div>
+                  ${tagsHtml}
+                </div>
+                <button class="boost-toggle ${t.boosted ? 'on' : ''}" data-action="toggle-boost" data-id="${esc(t.id)}">
+                  ${t.boosted ? '★ ブーストON' : '☆ 通常枠'}
+                </button>
+              </div>
+              <div class="heatmap-drawer">
+                <div style="display:flex; justify-content:space-between; align-items:center; gap:6px; margin-bottom:4px;">
+                  <span style="font-size:0.74rem; color:var(--text-sub);">秒単位 感情ヒートマップ（kizamu_logs集計）</span>
+                  <button class="btn-subtle-sm" style="padding:3px 8px; font-size:0.66rem;" data-action="refresh-heatmap" data-id="${esc(t.id)}">↻ 更新</button>
+                </div>
+                <div class="kansei-svg-wrap" data-scrub-graph="1" data-bins="${t.bins.join(',')}" data-duration="${dur}">
+                  ${svgHtml}
+                  ${buildTimeTicksHtml(dur)}
+                </div>
+                ${hasKizamu ? `
+                  <div style="font-size:0.72rem; color:var(--text-sub); margin-top:6px;">反応TOP3（タップで2秒前から頭出し確認）：</div>
+                  ${chipsHtml}
+                ` : `
+                  <div class="heatmap-empty-note">
+                    まだ刻みログが集計されていません。リスナーが再生中に「刻む」と、ここに秒単位の感情ヒートマップが表示されます。
+                  </div>
+                `}
+                <div style="display:flex; gap:8px; margin-top:8px;">
+                  <button class="btn-outline" data-action="play-creator-track" data-id="${esc(t.id)}">▶ 試聴して刻みをテスト</button>
+                  <a class="btn-outline" href="https://www.youtube.com/watch?v=${esc(ytId)}" target="_blank" rel="noopener">YouTube確認</a>
+                </div>
+              </div>
             </div>
-            <button class="boost-toggle ${t.boosted ? 'on' : ''}" data-action="toggle-boost" data-id="${t.id}">
-              ${t.boosted ? '★ ブーストON' : '☆ 通常枠'}
-            </button>
-          </div>
-          <div class="heatmap-drawer">
-            <div style="font-size:0.74rem; color:var(--text-sub); margin-bottom:4px;">秒単位 感情ヒートマップ（なぞると秒数表示）</div>
-            <div class="kansei-svg-wrap" data-scrub-graph="1" data-bins="${t.bins.join(',')}" data-duration="${dur}">
-              ${svgHtml}
-              ${buildTimeTicksHtml(dur)}
-            </div>
-            <div style="font-size:0.72rem; color:var(--text-sub); margin-top:6px;">反応TOP3（タップで2秒前から頭出し確認）：</div>
-            ${chipsHtml}
-          </div>
-        </div>
-      `;
-    }).join('');
+          `;
+        }).join('');
+
+    const emptyTracksHtml = state.creatorTracks.length === 0
+      ? `<div class="empty-state-box">まだ登録された楽曲がありません。上のフォームから最初の1曲を登録してみましょう。</div>`
+      : `<div class="empty-state-box">検索・フィルター条件に一致する楽曲がありません。</div>`;
 
     root.innerHTML = `
+      ${profileHtml}
+
       <div class="creator-box">
         <h3>新規楽曲の登録（YouTube埋め込み）</h3>
-        <div style="display:flex; flex-direction:column; gap:8px;">
-          <input id="newTitle" class="input-field" placeholder="曲タイトル（例：Aurora Signal）" />
-          <input id="newGenre" class="input-field" placeholder="ジャンル（例：IDM / Ambient）" />
-          <input id="newUrl" class="input-field" placeholder="YouTube URL（https://www.youtube.com/watch?v=...）" />
-          <button class="google-btn" data-action="add-creator-track">楽曲を登録する（スパイス枠保証）</button>
+        <div style="display:flex; flex-direction:column; gap:10px;">
+          <div class="form-field-group">
+            <label class="form-label" for="newTitle"><span>曲タイトル *</span></label>
+            <input id="newTitle" class="input-field" placeholder="例：Aurora Signal" value="${esc(state.creatorForm.title)}" />
+          </div>
+
+          <div class="form-field-group">
+            <label class="form-label" for="newArtist">
+              <span>アーティスト名</span>
+              <span style="font-size:0.66rem;">プロフィールから自動セット（曲単位で変更可）</span>
+            </label>
+            <input id="newArtist" class="input-field" placeholder="アーティスト名" value="${esc(state.creatorForm.artistOverridden ? state.creatorForm.artistName : getDefaultArtistName())}" />
+          </div>
+
+          <div class="form-field-group">
+            <div class="form-label">
+              <span>ジャンル ＆ ムード タグ *</span>
+              <span class="form-label-accent">選択中: ${totalSelectedTags} / ${MAX_TAGS}</span>
+            </div>
+            <div class="tag-section">
+              <div>
+                <div class="tag-group-title">ジャンル</div>
+                <div class="tag-grid">${genreChipsHtml}</div>
+              </div>
+              <div>
+                <div class="tag-group-title">ムード</div>
+                <div class="tag-grid">${moodChipsHtml}</div>
+              </div>
+            </div>
+          </div>
+
+          <div class="form-field-group">
+            <label class="form-label" for="newUrl"><span>YouTube URL *</span></label>
+            <input id="newUrl" class="input-field" placeholder="https://www.youtube.com/watch?v=... または youtu.be/..." value="${esc(state.creatorForm.youtubeUrl)}" />
+            <div id="ytUrlHint" class="yt-preview-hint ${ytHintClass}">${esc(ytHintText)}</div>
+          </div>
+
+          <div class="form-field-group">
+            <label class="form-label" for="newNote"><span>ひとことライナーノーツ（任意）</span></label>
+            <input id="newNote" class="input-field" placeholder="例：深夜のドライブに合う浮遊感ビート。45秒目の転調に注目。" value="${esc(state.creatorForm.note)}" />
+          </div>
+
+          <button class="google-btn" data-action="add-creator-track" ${state.creatorSaving ? 'disabled' : ''}>
+            ${state.creatorSaving ? 'Firestoreへ登録中…' : '楽曲を登録する（スパイス枠保証）'}
+          </button>
         </div>
       </div>
 
@@ -499,16 +1088,16 @@
         <h3>登録楽曲の管理 ＆ 公平性ブースト上限</h3>
         <div class="boost-meter">
           <div class="boost-meter-top">
-            <span>ブースト適用中（1アーティスト上限20曲）</span>
+            <span>ブースト適用中（1アーティスト上限${MAX_BOOST}曲）</span>
             <span style="color:var(--accent);">${boostCount} / ${MAX_BOOST} 曲</span>
           </div>
           <div class="boost-bar-bg">
-            <div class="boost-bar-fill" style="width:${(boostCount / MAX_BOOST) * 100}%"></div>
+            <div class="boost-bar-fill" style="width:${Math.min(100, (boostCount / MAX_BOOST) * 100)}%"></div>
           </div>
         </div>
 
         <div class="filter-row">
-          <input id="creatorSearchInput" class="input-field" placeholder="曲名・ジャンルで検索..." value="${state.creatorSearch}" />
+          <input id="creatorSearchInput" class="input-field" placeholder="曲名・タグ・アーティストで検索..." value="${esc(state.creatorSearch)}" />
           <select id="creatorFilterSelect" class="input-field" style="max-width:130px;">
             <option value="all" ${state.creatorFilter === 'all' ? 'selected' : ''}>すべて (${state.creatorTracks.length})</option>
             <option value="boosted" ${state.creatorFilter === 'boosted' ? 'selected' : ''}>ブーストON</option>
@@ -516,7 +1105,7 @@
           </select>
         </div>
 
-        <div>${listHtml || '<p style="font-size:0.8rem; color:var(--text-sub);">該当する楽曲がありません。</p>'}</div>
+        <div>${listHtml || emptyTracksHtml}</div>
       </div>
     `;
   }
@@ -595,6 +1184,7 @@
     state.player.duration = track.duration || 60;
     state.player.listenedSec = 0;
     state.player.consumed = !!track.isPreview;
+    state.player.saved = false;
     state.player.taps = [];
     state.player.density = new Array(DENSITY_BINS).fill(0);
     state.player.playing = false;
@@ -650,9 +1240,11 @@
     if (!t || state.player.consumed) return;
     if (state.player.listenedSec >= PLAY_CONSUME_SEC) {
       state.player.consumed = true;
-      t.playsLeft = Math.max(0, t.playsLeft - 1);
-      renderEnvelopes();
-      showToast(`再生回数を1回消費しました（残り${t.playsLeft}回）`);
+      if (typeof t.playsLeft === 'number') {
+        t.playsLeft = Math.max(0, t.playsLeft - 1);
+        renderEnvelopes();
+        showToast(`再生回数を1回消費しました（残り${t.playsLeft}回）`);
+      }
     }
   }
 
@@ -707,7 +1299,6 @@
     state.player.taps.push(currentSec);
     document.getElementById('kizamuCounter').textContent = `${state.player.taps.length} 回刻みました`;
 
-    // Sharp pinpoint spike for immediate visual punch
     const dur = Math.max(1, state.player.duration);
     const centerIdx = Math.min(DENSITY_BINS - 1, Math.floor((currentSec / dur) * DENSITY_BINS));
     const kernel = [0.22, 1.0, 0.22];
@@ -747,30 +1338,214 @@
     document.getElementById('playerModal').classList.remove('open');
   }
 
-  function finishAndSaveCard() {
+  async function finishAndSaveCard() {
     const t = state.player.track;
-    if (t && state.player.taps.length > 0 && !t.isPreview) {
-      const dur = Math.max(1, state.player.duration);
-      const bins = state.player.density.slice();
-      const maxVal = Math.max(...bins);
-      const peakIdx = bins.indexOf(maxVal);
-      const peakSec = Math.round((peakIdx / (DENSITY_BINS - 1)) * dur);
-      state.savedCards.unshift({
-        id: 'card-' + Date.now(),
-        title: t.title,
-        artist: t.artist,
-        genre: t.genre,
-        youtubeId: t.youtubeId,
-        duration: dur,
-        date: 'たった今',
-        totalTaps: state.player.taps.length,
-        bins,
-        peakSec
-      });
-      renderSavedCards();
-      showToast('感性カードを保存しました！');
+    const tapsCopy = state.player.taps.slice();
+    const densityCopy = state.player.density.slice();
+    const dur = Math.max(1, Math.floor(state.player.duration || 60));
+
+    if (!t || state.player.saved || tapsCopy.length === 0 || t.isPreview) {
+      closePlayer();
+      return;
     }
+
+    state.player.saved = true;
+    const maxVal = Math.max(...densityCopy);
+    const peakIdx = densityCopy.indexOf(maxVal);
+    const peakSec = Math.round((peakIdx / Math.max(1, DENSITY_BINS - 1)) * dur);
+
+    const cardPayload = {
+      trackId: t.id,
+      title: t.title,
+      artist: t.artist,
+      genre: t.genre,
+      youtubeId: t.youtubeId,
+      duration: dur,
+      totalTaps: tapsCopy.length,
+      taps: tapsCopy,
+      bins: densityCopy,
+      peakSec
+    };
+
     closePlayer();
+
+    // 1. Save kizamu log to Firestore kizamu_logs (for creator heatmap aggregation)
+    if (DB && DB.isAvailable()) {
+      DB.saveKizamuLog({
+        trackId: t.id,
+        youtubeId: t.youtubeId,
+        trackTitle: t.title,
+        artistName: t.artist,
+        userUid: state.user ? state.user.uid : null,
+        taps: tapsCopy,
+        bins: densityCopy,
+        peakSec,
+        duration: dur
+      }).then(() => {
+        // Refresh creator heatmap if this track belongs to the signed-in creator
+        if (state.user && state.creatorTracks.some((ct) => ct.id === t.id)) {
+          refreshTrackHeatmap(t.id);
+        }
+      }).catch((err) => {
+        console.error('[KizamuLogs] Save failed:', err);
+      });
+    }
+
+    // 2. Save Kansei card to Firestore (logged in) or localStorage + optional cloud prompt (guest)
+    if (state.user && DB && DB.isAvailable()) {
+      try {
+        const savedCard = await DB.saveKanseiCard(state.user.uid, cardPayload);
+        state.savedCards.unshift(savedCard);
+        renderSavedCards();
+        showToast('感性カードと刻みデータをクラウドに保存しました！');
+      } catch (err) {
+        console.error('[Cards] Cloud save failed, falling back to localStorage:', err);
+        const localCard = await DB.saveKanseiCard(null, cardPayload);
+        state.savedCards.unshift(localCard);
+        renderSavedCards();
+        showToast('クラウド保存に失敗したため端末に保存しました');
+      }
+    } else {
+      const localCard = DB
+        ? await DB.saveKanseiCard(null, cardPayload)
+        : Object.assign({ id: 'card-' + Date.now(), date: 'たった今', source: 'local' }, cardPayload);
+      state.savedCards.unshift(localCard);
+      renderSavedCards();
+      state.pendingCloudCard = cardPayload;
+      showToast('感性カードをローカルに保存しました');
+      if (DB && DB.isAvailable()) {
+        openCloudPromptModal();
+      }
+    }
+  }
+
+  /* ---- Artist Name Save Helper ---- */
+  async function handleSaveArtistName(inputId) {
+    if (!state.user || !DB) return;
+    const input = document.getElementById(inputId);
+    const name = (input ? input.value : '').trim();
+    if (!name) {
+      showToast('アーティスト名を入力してください');
+      return;
+    }
+
+    try {
+      const savedName = await DB.saveArtistName(state.user.uid, name);
+      if (!state.userProfile) state.userProfile = { uid: state.user.uid };
+      state.userProfile.artistName = savedName;
+      state.needsArtistNameSetup = false;
+      state.editingArtistName = false;
+      if (!state.creatorForm.artistOverridden) {
+        state.creatorForm.artistName = savedName;
+      }
+      renderHeaderAuth();
+      if (state.tab === 'creator') renderCreator();
+      if (inputId === 'modalArtistNameInput') closeAccountModal();
+      showToast(`アーティスト名を「${savedName}」に保存しました`);
+    } catch (err) {
+      console.error('[Profile] Save artist name failed:', err);
+      showToast('アーティスト名の保存に失敗しました');
+    }
+  }
+
+  /* ---- Creator Track Creation ---- */
+  async function handleAddCreatorTrack() {
+    if (!state.user || !DB || !DB.isAvailable()) {
+      showToast('ログインが必要です');
+      return;
+    }
+    if (state.creatorSaving) return;
+
+    const title = state.creatorForm.title.trim();
+    const artistName = (state.creatorForm.artistName || getDefaultArtistName()).trim();
+    const url = state.creatorForm.youtubeUrl.trim();
+    const note = state.creatorForm.note.trim();
+    const genres = state.creatorForm.selectedGenres.slice();
+    const moods = state.creatorForm.selectedMoods.slice();
+    const tags = genres.concat(moods);
+
+    if (!title) {
+      showToast('曲タイトルを入力してください');
+      return;
+    }
+    if (!artistName) {
+      showToast('アーティスト名を入力してください');
+      return;
+    }
+    if (tags.length === 0) {
+      showToast('ジャンルまたはムードのタグを1〜3つ選択してください');
+      return;
+    }
+    const youtubeId = extractYouTubeId(url);
+    if (!youtubeId) {
+      showToast('有効なYouTube URL（11文字の動画ID）を入力してください');
+      return;
+    }
+
+    state.creatorSaving = true;
+    renderCreator();
+
+    try {
+      const created = await DB.createTrack({
+        ownerUid: state.user.uid,
+        artistName,
+        title,
+        genres,
+        moods,
+        tags,
+        youtubeUrl: url,
+        youtubeId,
+        duration: 180,
+        note,
+        boosted: false
+      });
+
+      state.creatorTracks.unshift(created);
+      state.creatorForm.title = '';
+      state.creatorForm.youtubeUrl = '';
+      state.creatorForm.note = '';
+      state.creatorForm.selectedGenres = [];
+      state.creatorForm.selectedMoods = [];
+      state.creatorForm.artistOverridden = false;
+      state.creatorForm.artistName = getDefaultArtistName();
+
+      showToast(`「${title}」をFirestoreに登録しました（動画ID: ${youtubeId}）`);
+      loadDailyTracksFromFirestore();
+    } catch (err) {
+      console.error('[Creator] Create track failed:', err);
+      showToast(err && err.message ? err.message : '楽曲の登録に失敗しました');
+    } finally {
+      state.creatorSaving = false;
+      renderCreator();
+    }
+  }
+
+  /* ---- Boost Toggle with Firestore Persistence ---- */
+  async function handleToggleBoost(trackId) {
+    const track = state.creatorTracks.find((t) => t.id === trackId);
+    if (!track || !DB || !DB.isAvailable()) return;
+
+    const nextBoosted = !track.boosted;
+    if (nextBoosted) {
+      const count = state.creatorTracks.filter((t) => t.boosted).length;
+      if (count >= MAX_BOOST) {
+        showToast(`公平性ルールにより、ブースト上限は1アーティスト${MAX_BOOST}曲までです`);
+        return;
+      }
+    }
+
+    track.boosted = nextBoosted;
+    renderCreator();
+
+    try {
+      await DB.updateTrackBoost(track.id, nextBoosted);
+      showToast(nextBoosted ? `「${track.title}」をブーストONにしました` : `「${track.title}」を通常枠に戻しました`);
+    } catch (err) {
+      console.error('[Boost] Update failed:', err);
+      track.boosted = !nextBoosted;
+      renderCreator();
+      showToast('ブースト状態の保存に失敗しました');
+    }
   }
 
   /* ---- Fluid Drag on Kizamu Zone ---- */
@@ -786,6 +1561,17 @@
 
   /* ---- Global Event Delegation ---- */
   document.addEventListener('click', (e) => {
+    // Backdrop click closes overlay modals
+    if (e.target && e.target.id === 'cloudPromptModal') {
+      state.pendingCloudCard = null;
+      closeCloudPromptModal();
+      return;
+    }
+    if (e.target && e.target.id === 'accountModal') {
+      closeAccountModal();
+      return;
+    }
+
     const target = e.target.closest('[data-action]');
     if (!target) return;
     const action = target.dataset.action;
@@ -802,7 +1588,12 @@
       document.querySelectorAll('.nav-btn').forEach((b) => b.classList.toggle('active', b.dataset.tab === state.tab));
       document.querySelectorAll('.view-section').forEach((v) => v.classList.toggle('active', v.id === 'view-' + state.tab));
       applyTheme();
-      if (state.tab === 'creator') renderCreator();
+      if (state.tab === 'creator') {
+        renderCreator();
+        if (state.user && state.creatorTracks.length === 0 && !state.creatorLoading) {
+          loadCreatorData();
+        }
+      }
       if (state.tab === 'cards') renderSavedCards();
       return;
     }
@@ -810,6 +1601,9 @@
       state.influence = target.dataset.level;
       try { localStorage.setItem('yugen_influence', state.influence); } catch (_) {}
       syncInfluenceUI();
+      if (state.user && DB && DB.isAvailable()) {
+        DB.saveUserInfluence(state.user.uid, state.influence).catch(() => {});
+      }
       showToast('次回オススメへの反映度を更新しました');
       return;
     }
@@ -828,6 +1622,20 @@
         duration: Number(target.dataset.duration || 180),
         isPreview: true
       }, startFrom);
+      return;
+    }
+    if (action === 'play-creator-track') {
+      const tr = state.creatorTracks.find((x) => x.id === target.dataset.id);
+      if (!tr) return;
+      openPlayerWithTrack({
+        id: tr.id,
+        title: tr.title,
+        artist: tr.artistName || getDefaultArtistName(),
+        genre: tr.genre,
+        youtubeId: tr.youtubeId,
+        duration: tr.duration || 180,
+        isPreview: false
+      }, 0);
       return;
     }
     if (action === 'close-player') { closePlayer(); return; }
@@ -868,61 +1676,143 @@
       }
       return;
     }
-    if (action === 'creator-login') {
-      state.creatorLoggedIn = true;
-      showToast('Googleアカウントでログインしました');
+
+    /* ---- Auth & Profile Actions ---- */
+    if (action === 'header-login' || action === 'cards-login' || action === 'creator-login') {
+      handleGoogleLogin();
+      return;
+    }
+    if (action === 'cloud-prompt-login') {
+      handleGoogleLogin({ silentToast: true });
+      return;
+    }
+    if (action === 'cloud-prompt-dismiss') {
+      state.pendingCloudCard = null;
+      closeCloudPromptModal();
+      return;
+    }
+    if (action === 'open-account-modal') {
+      openAccountModal();
+      return;
+    }
+    if (action === 'close-account-modal') {
+      closeAccountModal();
+      return;
+    }
+    if (action === 'logout') {
+      handleLogout();
+      return;
+    }
+    if (action === 'edit-artist-name') {
+      state.editingArtistName = true;
+      renderCreator();
+      const input = document.getElementById('artistProfileInput');
+      if (input) input.focus();
+      return;
+    }
+    if (action === 'cancel-edit-artist-name') {
+      state.editingArtistName = false;
       renderCreator();
       return;
     }
-    if (action === 'toggle-heatmap') {
-      state.expandedTrackId = state.expandedTrackId === target.dataset.id ? null : target.dataset.id;
-      renderCreator();
+    if (action === 'save-artist-name') {
+      handleSaveArtistName('artistProfileInput');
       return;
     }
-    if (action === 'toggle-boost') {
-      const track = state.creatorTracks.find((t) => t.id === target.dataset.id);
-      if (!track) return;
-      if (!track.boosted) {
-        const count = state.creatorTracks.filter((t) => t.boosted).length;
-        if (count >= MAX_BOOST) {
-          showToast('公平性ルールにより、ブースト上限は1アーティスト20曲までです');
+    if (action === 'save-modal-artist-name') {
+      handleSaveArtistName('modalArtistNameInput');
+      return;
+    }
+
+    /* ---- Creator Tag Picker & Tracks ---- */
+    if (action === 'toggle-tag') {
+      const group = target.dataset.group;
+      const tag = target.dataset.tag;
+      const list = group === 'genre' ? state.creatorForm.selectedGenres : state.creatorForm.selectedMoods;
+      const idx = list.indexOf(tag);
+      if (idx >= 0) {
+        list.splice(idx, 1);
+      } else {
+        const total = state.creatorForm.selectedGenres.length + state.creatorForm.selectedMoods.length;
+        if (total >= MAX_TAGS) {
+          showToast(`タグはジャンル・ムード合わせて最大${MAX_TAGS}つまで選択できます`);
           return;
         }
-        track.boosted = true;
-      } else {
-        track.boosted = false;
+        list.push(tag);
       }
       renderCreator();
       return;
     }
     if (action === 'add-creator-track') {
-      const title = (document.getElementById('newTitle')?.value || '').trim();
-      const genre = (document.getElementById('newGenre')?.value || 'Electronic').trim();
-      const url = (document.getElementById('newUrl')?.value || '').trim();
-      if (!title) { showToast('曲タイトルを入力してください'); return; }
-      state.creatorTracks.unshift({
-        id: 'cr-' + Date.now(),
-        title,
-        genre,
-        youtubeUrl: url || 'https://www.youtube.com/watch?v=jfKfPfyJRdk',
-        duration: 180,
-        boosted: false,
-        deliveries: 1,
-        taps: 0,
-        bins: [1, 2, 1, 3, 2, 4, 2, 1, 1, 0, 1, 0]
-      });
-      showToast(`「${title}」を登録しました（スパイス枠配信保証）`);
+      handleAddCreatorTrack();
+      return;
+    }
+    if (action === 'toggle-heatmap') {
+      const id = target.dataset.id;
+      const opening = state.expandedTrackId !== id;
+      state.expandedTrackId = opening ? id : null;
       renderCreator();
+      if (opening) {
+        refreshTrackHeatmap(id);
+      }
+      return;
+    }
+    if (action === 'refresh-heatmap') {
+      e.stopPropagation();
+      refreshTrackHeatmap(target.dataset.id);
+      showToast('刻みログの集計を再読み込みしました');
+      return;
+    }
+    if (action === 'toggle-boost') {
+      handleToggleBoost(target.dataset.id);
       return;
     }
   });
 
   document.addEventListener('input', (e) => {
-    if (e.target && e.target.id === 'creatorSearchInput') {
+    if (!e.target) return;
+    const id = e.target.id;
+
+    if (id === 'newTitle') {
+      state.creatorForm.title = e.target.value;
+      return;
+    }
+    if (id === 'newArtist') {
+      state.creatorForm.artistName = e.target.value;
+      state.creatorForm.artistOverridden = true;
+      return;
+    }
+    if (id === 'newNote') {
+      state.creatorForm.note = e.target.value;
+      return;
+    }
+    if (id === 'newUrl') {
+      state.creatorForm.youtubeUrl = e.target.value;
+      const hint = document.getElementById('ytUrlHint');
+      if (hint) {
+        const v = e.target.value.trim();
+        const ytId = extractYouTubeId(v);
+        if (!v) {
+          hint.className = 'yt-preview-hint';
+          hint.textContent = 'YouTube URLから11文字の動画IDを自動抽出します';
+        } else if (ytId) {
+          hint.className = 'yt-preview-hint ok';
+          hint.textContent = `✓ 動画IDを抽出しました: ${ytId}`;
+        } else {
+          hint.className = 'yt-preview-hint err';
+          hint.textContent = '有効なYouTube URL（watch?v= / youtu.be/ 等）を入力してください';
+        }
+      }
+      return;
+    }
+    if (id === 'creatorSearchInput') {
       state.creatorSearch = e.target.value;
       renderCreator();
       const input = document.getElementById('creatorSearchInput');
-      if (input) { input.focus(); input.setSelectionRange(input.value.length, input.value.length); }
+      if (input) {
+        input.focus();
+        input.setSelectionRange(input.value.length, input.value.length);
+      }
     }
   });
 
@@ -941,6 +1831,14 @@
 
   applyTheme();
   syncInfluenceUI();
+  renderHeaderAuth();
   renderEnvelopes();
   renderSavedCards();
+  loadDailyTracksFromFirestore();
+
+  if (DB && typeof DB.onAuthStateChanged === 'function') {
+    DB.onAuthStateChanged((user) => {
+      handleAuthUserChange(user);
+    });
+  }
 })();
