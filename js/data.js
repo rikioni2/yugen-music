@@ -80,7 +80,7 @@ window.YUGEN_DATA = {
       id: "cr-" + (idx + 1),
       title: titles[idx],
       genre: genres[idx % genres.length],
-      youtubeUrl: "https://www.youtube.com/watch?v=jfKfPfyJRdk",
+      youtubeUrl: "https://www.youtube.com/watch?v=3glkXE2dTNiWMQki",
       boosted: idx < 18, // 初期ブーストON: 18曲（上限20曲テスト用）
       deliveries: 42 + idx * 7,
       taps: bins.reduce((a, b) => a + b, 0) * 3,
