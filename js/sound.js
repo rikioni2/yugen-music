@@ -1,6 +1,7 @@
 window.YugenSound = (function () {
   let ctx = null;
   let master = null;
+  let openBoostBus = null;
   let delayNode = null;
   let demoTimer = null;
   let kizamuSacred = true;
@@ -51,6 +52,19 @@ window.YugenSound = (function () {
         wet.connect(comp);
         master.connect(comp);
         comp.connect(ctx.destination);
+
+        // 「森と木」「可愛らしい」開封音の2倍化が -16dB コンプレッサーで潰れないための専用ピークリミッター経路
+        const openLimiter = ctx.createDynamicsCompressor();
+        openLimiter.threshold.value = -3;
+        openLimiter.knee.value = 4;
+        openLimiter.ratio.value = 12;
+        openLimiter.attack.value = 0.002;
+        openLimiter.release.value = 0.06;
+
+        openBoostBus = ctx.createGain();
+        openBoostBus.gain.value = 0.72;
+        openBoostBus.connect(openLimiter);
+        openLimiter.connect(ctx.destination);
       }
       if (ctx.state === 'suspended') {
         ctx.resume().catch(() => {});
@@ -78,7 +92,7 @@ window.YugenSound = (function () {
   window.addEventListener('touchstart', unlockAudio, { once: true, passive: true });
   window.addEventListener('keydown', unlockAudio, { once: true, passive: true });
 
-  function playTone(freq, startOffset, dur, type, vol, toDelay) {
+  function playTone(freq, startOffset, dur, type, vol, toDelay, targetBus) {
     const ac = ensureCtx();
     if (!ac) return;
     const now = ac.currentTime + startOffset;
@@ -90,7 +104,7 @@ window.YugenSound = (function () {
     g.gain.exponentialRampToValueAtTime(vol, now + 0.018);
     g.gain.exponentialRampToValueAtTime(0.0001, now + dur);
     osc.connect(g);
-    g.connect(master);
+    g.connect(targetBus || master);
     if (toDelay && delayNode) g.connect(delayNode);
     osc.start(now);
     osc.stop(now + dur + 0.04);
@@ -139,13 +153,17 @@ window.YugenSound = (function () {
     if (theme === 'futuristic') {
       if (playMp3('futuristicOpen')) return;
     }
+    const ac = ensureCtx();
+    const destBus = (ac && openBoostBus) ? openBoostBus : master;
     if (theme === 'cute') {
+      // 「可愛らしい」開封音：各音 0.14 → 0.28（2倍・専用ピークリミッター経由）
       const notes = [523.25, 659.25, 783.99, 987.77, 1174.66];
-      notes.forEach((n, i) => playTone(n, i * 0.055, 0.65, 'triangle', 0.14, true));
+      notes.forEach((n, i) => playTone(n, i * 0.055, 0.65, 'triangle', 0.28, true, destBus));
       return;
     }
+    // 「森と木」（calm）開封音：各音 0.14 → 0.28（2倍・専用ピークリミッター経由）
     const notes = [174.61, 261.63, 329.63, 392.00, 440.00, 523.25];
-    notes.forEach((n, i) => playTone(n, i * 0.06, 0.9, 'sine', 0.14, true));
+    notes.forEach((n, i) => playTone(n, i * 0.06, 0.9, 'sine', 0.28, true, destBus));
   }
 
   function playEnvelopeClose(theme) {
@@ -212,7 +230,7 @@ window.YugenSound = (function () {
     });
   }
 
-  // レコード回転中の合成効果音（1500ms基準・音量2倍＋クリップ防止リミッター・終盤150msフェードアウト）
+  // レコード回転中の合成効果音（1500ms基準・さらに2倍ゲイン＋ピーク専用リミッター -2.5dB・終盤150msフェードアウト）
   function playRecordSpinSound(durationMs) {
     stopRecordSpinSound();
     if (!kizamuSacred || !userInteracted) {
@@ -228,20 +246,20 @@ window.YugenSound = (function () {
     const fadeStartSec = Math.max(0.15, totalSec - fadeTailSec);
     const now = ac.currentTime;
 
-    // 2倍ゲインでもスマホスピーカーで音割れしないよう回転専用リミッターを噛ませる
+    // 2倍化が -16dB コンプレッサーで潰れないよう直結しつつ、0dBFS付近のクリップのみ確実に防ぐピークリミッター
     const spinLimiter = ac.createDynamicsCompressor();
-    spinLimiter.threshold.setValueAtTime(-8, now);
-    spinLimiter.knee.setValueAtTime(6, now);
-    spinLimiter.ratio.setValueAtTime(10, now);
-    spinLimiter.attack.setValueAtTime(0.003, now);
-    spinLimiter.release.setValueAtTime(0.08, now);
+    spinLimiter.threshold.setValueAtTime(-2.5, now);
+    spinLimiter.knee.setValueAtTime(4, now);
+    spinLimiter.ratio.setValueAtTime(12, now);
+    spinLimiter.attack.setValueAtTime(0.002, now);
+    spinLimiter.release.setValueAtTime(0.06, now);
 
     const bus = ac.createGain();
-    bus.gain.setValueAtTime(1.0, now);
-    bus.gain.setValueAtTime(1.0, now + fadeStartSec);
+    bus.gain.setValueAtTime(0.72, now);
+    bus.gain.setValueAtTime(0.72, now + fadeStartSec);
     bus.gain.exponentialRampToValueAtTime(0.0001, now + totalSec);
     bus.connect(spinLimiter);
-    spinLimiter.connect(master);
+    spinLimiter.connect(ac.destination);
 
     const sess = {
       ac,
@@ -253,7 +271,7 @@ window.YugenSound = (function () {
     };
     activeSpinSession = sess;
 
-    // 1. 0-110ms：スリーブから引き出す摩擦ノイズ（0.065→0.13）＋低域「コトッ」針落ち音（0.16→0.32）
+    // 1. 0-110ms：スリーブ摩擦ノイズ（0.13→0.26）＋低域「コトッ」針落ち音（0.32→0.64）
     try {
       const slideDur = 0.095;
       const slideLen = Math.max(1, Math.floor(ac.sampleRate * slideDur));
@@ -271,7 +289,7 @@ window.YugenSound = (function () {
       slideBp.Q.setValueAtTime(1.2, now);
       const slideGain = ac.createGain();
       slideGain.gain.setValueAtTime(0.001, now);
-      slideGain.gain.linearRampToValueAtTime(0.13, now + 0.025);
+      slideGain.gain.linearRampToValueAtTime(0.26, now + 0.025);
       slideGain.gain.exponentialRampToValueAtTime(0.0001, now + slideDur);
       slideSrc.connect(slideBp);
       slideBp.connect(slideGain);
@@ -288,7 +306,7 @@ window.YugenSound = (function () {
     needleOsc.frequency.setValueAtTime(110, now + 0.015);
     needleOsc.frequency.exponentialRampToValueAtTime(55, now + 0.11);
     needleGain.gain.setValueAtTime(0.0001, now + 0.015);
-    needleGain.gain.linearRampToValueAtTime(0.32, now + 0.025);
+    needleGain.gain.linearRampToValueAtTime(0.64, now + 0.025);
     needleGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.12);
     needleOsc.connect(needleGain);
     needleGain.connect(bus);
@@ -297,7 +315,7 @@ window.YugenSound = (function () {
     sess.sources.push(needleOsc);
     sess.nodes.push(needleGain);
 
-    // 2. 0-durationMs：回転中の空気感（0.055→0.11、トレモロ深さ 0.014→0.028）
+    // 2. 0-durationMs：回転中の空気感（0.11→0.22、トレモロ深さ 0.028→0.056）
     try {
       const airLen = Math.max(1, Math.floor(ac.sampleRate * (totalSec + 0.04)));
       const airBuf = ac.createBuffer(1, airLen, ac.sampleRate);
@@ -319,15 +337,15 @@ window.YugenSound = (function () {
 
       const airGain = ac.createGain();
       airGain.gain.setValueAtTime(0.001, now);
-      airGain.gain.linearRampToValueAtTime(0.11, now + 0.16);
-      airGain.gain.setValueAtTime(0.11, now + fadeStartSec);
+      airGain.gain.linearRampToValueAtTime(0.22, now + 0.16);
+      airGain.gain.setValueAtTime(0.22, now + fadeStartSec);
 
       const lfo = ac.createOscillator();
       const lfoDepth = ac.createGain();
       lfo.type = 'sine';
       lfo.frequency.setValueAtTime(4.5, now);
       lfo.frequency.exponentialRampToValueAtTime(12.0, now + fadeStartSec);
-      lfoDepth.gain.setValueAtTime(0.028, now);
+      lfoDepth.gain.setValueAtTime(0.056, now);
       lfo.connect(lfoDepth);
       lfoDepth.connect(airGain.gain);
 
@@ -344,15 +362,15 @@ window.YugenSound = (function () {
       sess.nodes.push(airBp, airGain, lfoDepth);
     } catch (_) {}
 
-    // 3. 低い回転モーター／立ち上がりトーン（サイン 0.052/0.048→0.104/0.096、三角波 0.024/0.022→0.048/0.044）
+    // 3. 低い回転モーター／立ち上がりトーン（サイン 0.104/0.096→0.208/0.192、三角波 0.048/0.044→0.096/0.088）
     const motorSine = ac.createOscillator();
     const motorSineGain = ac.createGain();
     motorSine.type = 'sine';
     motorSine.frequency.setValueAtTime(85, now + 0.03);
     motorSine.frequency.exponentialRampToValueAtTime(210, now + fadeStartSec);
     motorSineGain.gain.setValueAtTime(0.0001, now + 0.03);
-    motorSineGain.gain.linearRampToValueAtTime(0.104, now + 0.24);
-    motorSineGain.gain.setValueAtTime(0.096, now + fadeStartSec);
+    motorSineGain.gain.linearRampToValueAtTime(0.208, now + 0.24);
+    motorSineGain.gain.setValueAtTime(0.192, now + fadeStartSec);
     motorSine.connect(motorSineGain);
     motorSineGain.connect(bus);
     motorSine.start(now + 0.03);
@@ -369,8 +387,8 @@ window.YugenSound = (function () {
     motorTriLp.type = 'lowpass';
     motorTriLp.frequency.setValueAtTime(420, now);
     motorTriGain.gain.setValueAtTime(0.0001, now + 0.04);
-    motorTriGain.gain.linearRampToValueAtTime(0.048, now + 0.28);
-    motorTriGain.gain.setValueAtTime(0.044, now + fadeStartSec);
+    motorTriGain.gain.linearRampToValueAtTime(0.096, now + 0.28);
+    motorTriGain.gain.setValueAtTime(0.088, now + fadeStartSec);
     motorTri.connect(motorTriLp);
     motorTriLp.connect(motorTriGain);
     motorTriGain.connect(bus);
@@ -379,7 +397,7 @@ window.YugenSound = (function () {
     sess.sources.push(motorTri);
     sess.nodes.push(motorTriLp, motorTriGain);
 
-    // 4. 加速感を引き立てる周期的クラックル音（0.048→0.096）
+    // 4. 加速感を引き立てる周期的クラックル音（0.096→0.192）
     const crackleRatios = [0.14, 0.29, 0.43, 0.56, 0.67, 0.77, 0.85];
     crackleRatios.forEach((r, idx) => {
       const tAt = now + totalSec * r;
@@ -398,7 +416,7 @@ window.YugenSound = (function () {
         cHp.type = 'highpass';
         cHp.frequency.setValueAtTime(idx % 2 === 0 ? 2200 : 1400, tAt);
         const cGain = ac.createGain();
-        cGain.gain.setValueAtTime(0.096, tAt);
+        cGain.gain.setValueAtTime(0.192, tAt);
         cGain.gain.exponentialRampToValueAtTime(0.0001, tAt + cDur);
         cSrc.connect(cHp);
         cHp.connect(cGain);
