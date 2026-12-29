@@ -1,9 +1,11 @@
 (function () {
   const MAX_BOOST = 20;
+  const PLAY_CONSUME_SEC = 15; // 15秒以上再生したら1回消費
+
   const state = {
     tab: 'home',
     theme: 'calm',
-    influence: 'balanced', // subtle | balanced | strong
+    influence: 'balanced',
     dailyTracks: JSON.parse(JSON.stringify(window.YUGEN_DATA.dailyTracks)),
     openEnvelopes: {},
     animatingEnvelopes: {},
@@ -13,17 +15,29 @@
     creatorSearch: '',
     creatorFilter: 'all',
     expandedTrackId: null,
+    ytApiReady: false,
+    ytPlayer: null,
     player: {
       track: null,
-      mode: 'demo', // demo | youtube
+      mode: 'youtube', // youtube | demo
       playing: false,
       sec: 0,
+      duration: 60,
+      listenedSec: 0,
+      consumed: false,
       timer: null,
       taps: []
     }
   };
 
-  // Restore saved preferences
+  // YouTube IFrame API 準備完了コールバック
+  window.onYouTubeIframeAPIReady = function () {
+    state.ytApiReady = true;
+  };
+  if (window.YT && window.YT.Player) {
+    state.ytApiReady = true;
+  }
+
   try {
     const savedTheme = localStorage.getItem('yugen_theme');
     if (savedTheme) state.theme = savedTheme;
@@ -39,7 +53,7 @@
     el.textContent = msg;
     el.classList.add('show');
     clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => el.classList.remove('show'), 2400);
+    toastTimer = setTimeout(() => el.classList.remove('show'), 2600);
   }
 
   /* ---- Theme & Countdown ---- */
@@ -69,7 +83,6 @@
   setInterval(updateCountdown, 1000);
   updateCountdown();
 
-  /* ---- Render Influence Controls ---- */
   function syncInfluenceUI() {
     document.querySelectorAll('.influence-btn').forEach((btn) => {
       btn.classList.toggle('active', btn.dataset.level === state.influence);
@@ -129,14 +142,13 @@
     }).join('');
   }
 
-  function handleToggleEnvelope(id, evt) {
+  function handleToggleEnvelope(id) {
     if (state.animatingEnvelopes[id]) return;
     const wrapper = document.getElementById('env-' + id);
     if (!wrapper) return;
 
     const currentlyOpen = !!state.openEnvelopes[id];
     if (currentlyOpen) {
-      // Close
       state.openEnvelopes[id] = false;
       window.YugenSound.playEnvelopeClose(state.theme);
       wrapper.classList.remove('is-spinning', 'is-open');
@@ -144,7 +156,6 @@
       return;
     }
 
-    // 4-Stage Open Sequence
     state.animatingEnvelopes[id] = true;
     wrapper.classList.add('is-charging');
     window.YugenSound.playEnvelopeCharge(state.theme);
@@ -177,7 +188,7 @@
     if (!el) return;
     el.innerHTML = state.savedCards.map((c) => {
       const maxBin = Math.max(1, ...c.bins);
-      const bars = c.bins.map((v, i) => {
+      const bars = c.bins.map((v) => {
         const h = Math.max(10, Math.round((v / maxBin) * 100));
         const isPeak = v === maxBin && v > 0;
         return `<div class="mini-bar ${isPeak ? 'peak' : ''}" style="height:${h}%"></div>`;
@@ -294,6 +305,67 @@
     `;
   }
 
+  /* ---- YouTube IFrame Player API Helpers ---- */
+  function destroyYouTubePlayer() {
+    if (state.ytPlayer) {
+      try { state.ytPlayer.destroy(); } catch (_) {}
+      state.ytPlayer = null;
+    }
+    const host = document.getElementById('ytPlayerHost');
+    if (host) {
+      host.innerHTML = '';
+      host.classList.remove('active');
+    }
+  }
+
+  function mountYouTubePlayer(videoId) {
+    destroyYouTubePlayer();
+    const host = document.getElementById('ytPlayerHost');
+    if (!host) return;
+    host.classList.add('active');
+
+    const inner = document.createElement('div');
+    inner.id = 'ytPlayerInner';
+    host.appendChild(inner);
+
+    if (!state.ytApiReady || !window.YT || !window.YT.Player) {
+      showToast('YouTubeプレイヤーを読み込み中です…');
+      return;
+    }
+
+    state.ytPlayer = new window.YT.Player('ytPlayerInner', {
+      width: '100%',
+      height: '100%',
+      videoId: videoId,
+      playerVars: {
+        autoplay: 1,
+        playsinline: 1,
+        rel: 0,
+        modestbranding: 1
+      },
+      events: {
+        onReady: (ev) => {
+          const dur = ev.target.getDuration();
+          if (dur && dur > 0) state.player.duration = Math.floor(dur);
+          updateWaveProgress();
+          try { ev.target.playVideo(); } catch (_) {}
+        },
+        onStateChange: (ev) => {
+          if (ev.data === window.YT.PlayerState.PLAYING) {
+            state.player.playing = true;
+            const dur = ev.target.getDuration();
+            if (dur && dur > 0) state.player.duration = Math.floor(dur);
+          } else if (ev.data === window.YT.PlayerState.PAUSED) {
+            state.player.playing = false;
+          } else if (ev.data === window.YT.PlayerState.ENDED) {
+            state.player.playing = false;
+            finishAndSaveCard();
+          }
+        }
+      }
+    });
+  }
+
   /* ---- Player Modal ---- */
   function openPlayer(trackId) {
     const track = state.dailyTracks.find((t) => t.id === trackId);
@@ -303,36 +375,56 @@
       return;
     }
 
-    track.playsLeft = Math.max(0, track.playsLeft - 1);
-    renderEnvelopes();
-
     state.player.track = track;
     state.player.sec = 0;
+    state.player.duration = track.duration || 60;
+    state.player.listenedSec = 0;
+    state.player.consumed = false;
     state.player.taps = [];
-    state.player.playing = true;
-    state.player.mode = 'demo';
+    state.player.playing = false;
+    state.player.mode = 'youtube';
 
     document.getElementById('playerTitle').textContent = track.title;
     document.getElementById('playerSub').textContent = `${track.artist} ・ ${track.genre}`;
-    document.getElementById('ytFrame').classList.remove('active');
-    document.getElementById('ytFrame').src = '';
-    document.getElementById('modeToggleBtn').textContent = 'YouTube再生へ切替';
+    document.getElementById('modeToggleBtn').textContent = 'デモ音源へ切替';
     document.getElementById('kizamuCounter').textContent = '0 回刻みました';
 
     buildWaveform();
     document.getElementById('playerModal').classList.add('open');
     window.YugenVisuals.startFluid(state.theme);
-    window.YugenSound.startDemoLoop();
+    window.YugenSound.stopDemoLoop();
+    mountYouTubePlayer(track.youtubeId);
 
     clearInterval(state.player.timer);
     state.player.timer = setInterval(() => {
-      if (!state.player.playing) return;
-      state.player.sec++;
-      updateWaveProgress();
-      if (state.player.sec >= track.duration) {
-        finishAndSaveCard();
+      if (state.player.mode === 'youtube' && state.ytPlayer && typeof state.ytPlayer.getCurrentTime === 'function') {
+        if (state.player.playing) {
+          state.player.sec = Math.floor(state.ytPlayer.getCurrentTime() || 0);
+          state.player.listenedSec += 0.5;
+          checkPlayConsume();
+          updateWaveProgress();
+        }
+      } else if (state.player.mode === 'demo' && state.player.playing) {
+        state.player.sec += 0.5;
+        state.player.listenedSec += 0.5;
+        checkPlayConsume();
+        updateWaveProgress();
+        if (state.player.sec >= state.player.duration) {
+          finishAndSaveCard();
+        }
       }
-    }, 1000);
+    }, 500);
+  }
+
+  function checkPlayConsume() {
+    const t = state.player.track;
+    if (!t || state.player.consumed) return;
+    if (state.player.listenedSec >= PLAY_CONSUME_SEC) {
+      state.player.consumed = true;
+      t.playsLeft = Math.max(0, t.playsLeft - 1);
+      renderEnvelopes();
+      showToast(`再生回数を1回消費しました（残り${t.playsLeft}回）`);
+    }
   }
 
   function buildWaveform() {
@@ -344,26 +436,33 @@
   }
 
   function updateWaveProgress() {
-    const t = state.player.track;
-    if (!t) return;
-    const ratio = Math.min(1, state.player.sec / t.duration);
+    const dur = Math.max(1, state.player.duration);
+    const sec = Math.floor(state.player.sec);
+    const ratio = Math.min(1, sec / dur);
     const activeIdx = Math.floor(ratio * 30);
     for (let i = 0; i < 30; i++) {
       const bar = document.getElementById('wb-' + i);
       if (bar) bar.classList.toggle('played', i <= activeIdx);
     }
-    const fmt = (s) => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
-    document.getElementById('timeNow').textContent = fmt(state.player.sec);
-    document.getElementById('timeTotal').textContent = fmt(t.duration);
+    const fmt = (s) => `${Math.floor(s / 60)}:${String(Math.floor(s) % 60).padStart(2, '0')}`;
+    document.getElementById('timeNow').textContent = fmt(sec);
+    document.getElementById('timeTotal').textContent = fmt(dur);
   }
 
   function handleKizamuTap(evt) {
     const t = state.player.track;
     if (!t) return;
-    state.player.taps.push(state.player.sec);
+    let currentSec = Math.floor(state.player.sec);
+    if (state.player.mode === 'youtube' && state.ytPlayer && typeof state.ytPlayer.getCurrentTime === 'function') {
+      currentSec = Math.floor(state.ytPlayer.getCurrentTime() || 0);
+      state.player.sec = currentSec;
+    }
+
+    state.player.taps.push(currentSec);
     document.getElementById('kizamuCounter').textContent = `${state.player.taps.length} 回刻みました`;
 
-    const barIdx = Math.min(29, Math.floor((state.player.sec / t.duration) * 30));
+    const dur = Math.max(1, state.player.duration);
+    const barIdx = Math.min(29, Math.floor((currentSec / dur) * 30));
     const bar = document.getElementById('wb-' + barIdx);
     if (bar) bar.classList.add('marked');
 
@@ -382,20 +481,22 @@
     state.player.playing = false;
     window.YugenSound.stopDemoLoop();
     window.YugenVisuals.stopFluid();
-    document.getElementById('ytFrame').src = '';
+    destroyYouTubePlayer();
     document.getElementById('playerModal').classList.remove('open');
   }
 
   function finishAndSaveCard() {
     const t = state.player.track;
     if (t && state.player.taps.length > 0) {
+      const dur = Math.max(1, state.player.duration);
       const bins = Array(12).fill(0);
       state.player.taps.forEach((s) => {
-        const b = Math.min(11, Math.floor((s / t.duration) * 12));
+        const b = Math.min(11, Math.floor((s / dur) * 12));
         bins[b]++;
       });
       const maxVal = Math.max(...bins);
       const peakIdx = bins.indexOf(maxVal);
+      const peakSec = Math.round((peakIdx + 0.5) * (dur / 12));
       state.savedCards.unshift({
         id: 'card-' + Date.now(),
         title: t.title,
@@ -405,7 +506,7 @@
         date: 'たった今',
         totalTaps: state.player.taps.length,
         bins,
-        peakSec: peakIdx * 5 + 2
+        peakSec
       });
       renderSavedCards();
       showToast('感性カードを保存しました！');
@@ -413,16 +514,13 @@
     closePlayer();
   }
 
-  /* ---- Global Event Delegation ---- */
+   /* ---- Global Event Delegation ---- */
   document.addEventListener('click', (e) => {
     const target = e.target.closest('[data-action]');
     if (!target) return;
     const action = target.dataset.action;
 
-    if (action === 'noop') {
-      e.stopPropagation();
-      return;
-    }
+    if (action === 'noop') { e.stopPropagation(); return; }
     if (action === 'set-theme') {
       state.theme = target.dataset.theme;
       try { localStorage.setItem('yugen_theme', state.theme); } catch (_) {}
@@ -446,7 +544,7 @@
       return;
     }
     if (action === 'toggle-envelope') {
-      handleToggleEnvelope(target.dataset.id, e);
+      handleToggleEnvelope(target.dataset.id);
       return;
     }
     if (action === 'open-player') {
@@ -454,18 +552,9 @@
       openPlayer(target.dataset.id);
       return;
     }
-    if (action === 'close-player') {
-      closePlayer();
-      return;
-    }
-    if (action === 'finish-card') {
-      finishAndSaveCard();
-      return;
-    }
-    if (action === 'kizamu') {
-      handleKizamuTap(e);
-      return;
-    }
+    if (action === 'close-player') { closePlayer(); return; }
+    if (action === 'finish-card') { finishAndSaveCard(); return; }
+    if (action === 'kizamu') { handleKizamuTap(e); return; }
     if (action === 'toggle-kizamu-sound') {
       const next = !window.YugenSound.isKizamuSacred();
       window.YugenSound.setKizamuSacred(next);
@@ -473,20 +562,23 @@
       return;
     }
     if (action === 'toggle-player-mode') {
-      const frame = document.getElementById('ytFrame');
-      if (state.player.mode === 'demo') {
+      if (state.player.mode === 'youtube') {
+        state.player.mode = 'demo';
+        destroyYouTubePlayer();
+        state.player.duration = state.player.track.duration || 60;
+        state.player.sec = 0;
+        state.player.playing = true;
+        window.YugenSound.startDemoLoop();
+        target.textContent = 'YouTube再生へ戻す';
+      } else {
         state.player.mode = 'youtube';
         window.YugenSound.stopDemoLoop();
-        frame.src = `https://www.youtube.com/embed/${state.player.track.youtubeId}?autoplay=1&playsinline=1`;
-        frame.classList.add('active');
-        target.textContent = 'デモ音源へ戻す';
-      } else {
-        state.player.mode = 'demo';
-        frame.src = '';
-        frame.classList.remove('active');
-        window.YugenSound.startDemoLoop();
-        target.textContent = 'YouTube再生へ切替';
+        state.player.sec = 0;
+        state.player.playing = false;
+        mountYouTubePlayer(state.player.track.youtubeId);
+        target.textContent = 'デモ音源へ切替';
       }
+      updateWaveProgress();
       return;
     }
     if (action === 'copy-url') {
@@ -562,14 +654,12 @@
     }
   });
 
-  /* ---- Register Service Worker for PWA ---- */
   if ('serviceWorker' in navigator) {
     window.addEventListener('load', () => {
       navigator.serviceWorker.register('/sw.js').catch(() => {});
     });
   }
 
-  /* ---- Initial Render ---- */
   applyTheme();
   syncInfluenceUI();
   renderEnvelopes();
