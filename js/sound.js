@@ -5,6 +5,7 @@ window.YugenSound = (function () {
   let demoTimer = null;
   let kizamuSacred = true;
   let userInteracted = false;
+  let activeSpinSession = null;
 
   // MP3効果音のプリロード（近未来テーマ用）
   const mp3Bank = {
@@ -183,59 +184,236 @@ window.YugenSound = (function () {
     playTone(1567.98, 0.09, 0.62, 'triangle', 0.055, true);
   }
 
-  // レコード針落ち＆回転立ち上がり音（2タップ目：効果音OFF時は無音・durationMs に追従）
-  function playRecordSpinStart(durationMs) {
-    userInteracted = true;
-    if (!kizamuSacred) return;
-    const ac = ensureCtx();
-    if (!ac) return;
+  function stopRecordSpinSound() {
+    if (!activeSpinSession) return;
+    const sess = activeSpinSession;
+    activeSpinSession = null;
 
-    const totalSec = Math.max(0.5, Math.min(1.6, (Number(durationMs) || 960) / 1000));
-    const now = ac.currentTime;
-    // 1. 針が盤面に落ちるごく軽いクリック＋微細なスクラッチ感
+    if (sess.cleanupTimer) {
+      clearTimeout(sess.cleanupTimer);
+    }
+    sess.timers.forEach((tid) => clearTimeout(tid));
+
     try {
-      const clickDur = 0.026;
-      const len = Math.max(1, Math.floor(ac.sampleRate * clickDur));
-      const buf = ac.createBuffer(1, len, ac.sampleRate);
-      const ch = buf.getChannelData(0);
-      for (let i = 0; i < len; i++) {
-        ch[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / len, 2.6);
+      if (sess.bus && sess.ac) {
+        const now = sess.ac.currentTime;
+        sess.bus.gain.cancelScheduledValues(now);
+        sess.bus.gain.setValueAtTime(Math.max(0.0001, sess.bus.gain.value || 0.0001), now);
+        sess.bus.gain.exponentialRampToValueAtTime(0.0001, now + 0.02);
       }
-      const src = ac.createBufferSource();
-      src.buffer = buf;
-      const bp = ac.createBiquadFilter();
-      bp.type = 'bandpass';
-      bp.frequency.setValueAtTime(1650, now);
-      bp.Q.setValueAtTime(1.4, now);
-      const g = ac.createGain();
-      g.gain.setValueAtTime(0.001, now);
-      g.gain.linearRampToValueAtTime(0.11, now + 0.003);
-      g.gain.exponentialRampToValueAtTime(0.0001, now + clickDur);
-      src.connect(bp);
-      bp.connect(g);
-      g.connect(master);
-      src.start(now);
-      src.stop(now + clickDur + 0.01);
     } catch (_) {}
 
-    // 2. ターンテーブルが加速回転する穏やかな立ち上がりトーン（回転時間に同期）
-    const spinRampEnd = totalSec * 0.62;
-    const spinFadeEnd = totalSec * 0.78;
-    const spinOsc = ac.createOscillator();
-    const spinGain = ac.createGain();
-    spinOsc.type = 'sine';
-    spinOsc.frequency.setValueAtTime(104, now + 0.02);
-    spinOsc.frequency.exponentialRampToValueAtTime(226, now + spinRampEnd);
-    spinGain.gain.setValueAtTime(0.0001, now + 0.02);
-    spinGain.gain.linearRampToValueAtTime(0.06, now + totalSec * 0.24);
-    spinGain.gain.exponentialRampToValueAtTime(0.0001, now + spinFadeEnd);
-    spinOsc.connect(spinGain);
-    spinGain.connect(master);
-    spinOsc.start(now + 0.02);
-    spinOsc.stop(now + spinFadeEnd + 0.05);
+    sess.sources.forEach((node) => {
+      try { node.stop(); } catch (_) {}
+      try { node.disconnect(); } catch (_) {}
+    });
+    sess.nodes.forEach((node) => {
+      try { node.disconnect(); } catch (_) {}
+    });
+  }
 
-    playTone(587.33, totalSec * 0.1, totalSec * 0.42, 'sine', 0.036, true);
-    playTone(880.0, totalSec * 0.22, totalSec * 0.52, 'sine', 0.032, true);
+  // レコード回転中の合成効果音（0-110ms 針落ち・引き出し → 回転ドライブ＆風切音＆微細クラックル → 終盤120msフェードアウト）
+  function playRecordSpinSound(durationMs) {
+    stopRecordSpinSound();
+    if (!kizamuSacred || !userInteracted) {
+      return { stop: stopRecordSpinSound };
+    }
+    const ac = ensureCtx();
+    if (!ac) {
+      return { stop: stopRecordSpinSound };
+    }
+
+    const totalSec = Math.max(0.45, Math.min(2.0, (Number(durationMs) || 960) / 1000));
+    const fadeTailSec = Math.min(0.12, totalSec * 0.25);
+    const fadeStartSec = Math.max(0.12, totalSec - fadeTailSec);
+    const now = ac.currentTime;
+
+    const bus = ac.createGain();
+    bus.gain.setValueAtTime(1.0, now);
+    bus.gain.setValueAtTime(1.0, now + fadeStartSec);
+    bus.gain.exponentialRampToValueAtTime(0.0001, now + totalSec);
+    bus.connect(master);
+
+    const sess = {
+      ac,
+      bus,
+      sources: [],
+      nodes: [bus],
+      timers: [],
+      cleanupTimer: null
+    };
+    activeSpinSession = sess;
+
+    // 1. 0-110ms：スリーブから引き出す軽い摩擦ノイズ ＋ 低域の「コトッ」針落ち音（110Hz→55Hz）
+    try {
+      const slideDur = 0.095;
+      const slideLen = Math.max(1, Math.floor(ac.sampleRate * slideDur));
+      const slideBuf = ac.createBuffer(1, slideLen, ac.sampleRate);
+      const slideCh = slideBuf.getChannelData(0);
+      for (let i = 0; i < slideLen; i++) {
+        const env = Math.sin((i / slideLen) * Math.PI);
+        slideCh[i] = (Math.random() * 2 - 1) * env;
+      }
+      const slideSrc = ac.createBufferSource();
+      slideSrc.buffer = slideBuf;
+      const slideBp = ac.createBiquadFilter();
+      slideBp.type = 'bandpass';
+      slideBp.frequency.setValueAtTime(1350, now);
+      slideBp.Q.setValueAtTime(1.2, now);
+      const slideGain = ac.createGain();
+      slideGain.gain.setValueAtTime(0.001, now);
+      slideGain.gain.linearRampToValueAtTime(0.065, now + 0.025);
+      slideGain.gain.exponentialRampToValueAtTime(0.0001, now + slideDur);
+      slideSrc.connect(slideBp);
+      slideBp.connect(slideGain);
+      slideGain.connect(bus);
+      slideSrc.start(now);
+      slideSrc.stop(now + slideDur + 0.01);
+      sess.sources.push(slideSrc);
+      sess.nodes.push(slideBp, slideGain);
+    } catch (_) {}
+
+    const needleOsc = ac.createOscillator();
+    const needleGain = ac.createGain();
+    needleOsc.type = 'sine';
+    needleOsc.frequency.setValueAtTime(110, now + 0.015);
+    needleOsc.frequency.exponentialRampToValueAtTime(55, now + 0.11);
+    needleGain.gain.setValueAtTime(0.0001, now + 0.015);
+    needleGain.gain.linearRampToValueAtTime(0.16, now + 0.025);
+    needleGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.12);
+    needleOsc.connect(needleGain);
+    needleGain.connect(bus);
+    needleOsc.start(now + 0.015);
+    needleOsc.stop(now + 0.13);
+    sess.sources.push(needleOsc);
+    sess.nodes.push(needleGain);
+
+    // 2. 0-durationMs：回転中の空気感（バンドパス柔らかな風切/サーノイズ＋トレモロ揺らぎ）
+    try {
+      const airLen = Math.max(1, Math.floor(ac.sampleRate * (totalSec + 0.04)));
+      const airBuf = ac.createBuffer(1, airLen, ac.sampleRate);
+      const airCh = airBuf.getChannelData(0);
+      let prev = 0;
+      for (let i = 0; i < airLen; i++) {
+        // わずかにピンク寄りの柔らかな盤面ノイズ
+        const w = Math.random() * 2 - 1;
+        prev = prev * 0.72 + w * 0.28;
+        airCh[i] = prev;
+      }
+      const airSrc = ac.createBufferSource();
+      airSrc.buffer = airBuf;
+
+      const airBp = ac.createBiquadFilter();
+      airBp.type = 'bandpass';
+      airBp.frequency.setValueAtTime(780, now);
+      airBp.frequency.exponentialRampToValueAtTime(1520, now + fadeStartSec);
+      airBp.Q.setValueAtTime(0.95, now);
+
+      const airGain = ac.createGain();
+      airGain.gain.setValueAtTime(0.001, now);
+      airGain.gain.linearRampToValueAtTime(0.055, now + 0.14);
+      airGain.gain.setValueAtTime(0.055, now + fadeStartSec);
+
+      // 回転加速に合わせた控えめな音量揺らぎ（トレモロ LFO: 4.5Hz → 11Hz）
+      const lfo = ac.createOscillator();
+      const lfoDepth = ac.createGain();
+      lfo.type = 'sine';
+      lfo.frequency.setValueAtTime(4.5, now);
+      lfo.frequency.exponentialRampToValueAtTime(11.5, now + fadeStartSec);
+      lfoDepth.gain.setValueAtTime(0.014, now);
+      lfo.connect(lfoDepth);
+      lfoDepth.connect(airGain.gain);
+
+      airSrc.connect(airBp);
+      airBp.connect(airGain);
+      airGain.connect(bus);
+
+      airSrc.start(now);
+      airSrc.stop(now + totalSec + 0.02);
+      lfo.start(now);
+      lfo.stop(now + totalSec + 0.02);
+
+      sess.sources.push(airSrc, lfo);
+      sess.nodes.push(airBp, airGain, lfoDepth);
+    } catch (_) {}
+
+    // 3. 低い回転モーター／立ち上がりトーン（85Hz → 210Hz サイン＋控えめな三角波）
+    const motorSine = ac.createOscillator();
+    const motorSineGain = ac.createGain();
+    motorSine.type = 'sine';
+    motorSine.frequency.setValueAtTime(85, now + 0.03);
+    motorSine.frequency.exponentialRampToValueAtTime(210, now + fadeStartSec);
+    motorSineGain.gain.setValueAtTime(0.0001, now + 0.03);
+    motorSineGain.gain.linearRampToValueAtTime(0.052, now + 0.22);
+    motorSineGain.gain.setValueAtTime(0.048, now + fadeStartSec);
+    motorSine.connect(motorSineGain);
+    motorSineGain.connect(bus);
+    motorSine.start(now + 0.03);
+    motorSine.stop(now + totalSec + 0.02);
+    sess.sources.push(motorSine);
+    sess.nodes.push(motorSineGain);
+
+    const motorTri = ac.createOscillator();
+    const motorTriLp = ac.createBiquadFilter();
+    const motorTriGain = ac.createGain();
+    motorTri.type = 'triangle';
+    motorTri.frequency.setValueAtTime(86, now + 0.04);
+    motorTri.frequency.exponentialRampToValueAtTime(212, now + fadeStartSec);
+    motorTriLp.type = 'lowpass';
+    motorTriLp.frequency.setValueAtTime(420, now);
+    motorTriGain.gain.setValueAtTime(0.0001, now + 0.04);
+    motorTriGain.gain.linearRampToValueAtTime(0.024, now + 0.26);
+    motorTriGain.gain.setValueAtTime(0.022, now + fadeStartSec);
+    motorTri.connect(motorTriLp);
+    motorTriLp.connect(motorTriGain);
+    motorTriGain.connect(bus);
+    motorTri.start(now + 0.04);
+    motorTri.stop(now + totalSec + 0.02);
+    sess.sources.push(motorTri);
+    sess.nodes.push(motorTriLp, motorTriGain);
+
+    // 4. 加速感を引き立てるごく微細な周期的クラックル音（プチッ・サッ）
+    const crackleRatios = [0.16, 0.34, 0.49, 0.62, 0.73, 0.82];
+    crackleRatios.forEach((r, idx) => {
+      const tAt = now + totalSec * r;
+      if (tAt >= now + fadeStartSec) return;
+      try {
+        const cDur = idx % 2 === 0 ? 0.007 : 0.012;
+        const cLen = Math.max(1, Math.floor(ac.sampleRate * cDur));
+        const cBuf = ac.createBuffer(1, cLen, ac.sampleRate);
+        const cCh = cBuf.getChannelData(0);
+        for (let i = 0; i < cLen; i++) {
+          cCh[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / cLen, 3.0);
+        }
+        const cSrc = ac.createBufferSource();
+        cSrc.buffer = cBuf;
+        const cHp = ac.createBiquadFilter();
+        cHp.type = 'highpass';
+        cHp.frequency.setValueAtTime(idx % 2 === 0 ? 2200 : 1400, tAt);
+        const cGain = ac.createGain();
+        cGain.gain.setValueAtTime(0.048, tAt);
+        cGain.gain.exponentialRampToValueAtTime(0.0001, tAt + cDur);
+        cSrc.connect(cHp);
+        cHp.connect(cGain);
+        cGain.connect(bus);
+        cSrc.start(tAt);
+        cSrc.stop(tAt + cDur + 0.005);
+        sess.sources.push(cSrc);
+        sess.nodes.push(cHp, cGain);
+      } catch (_) {}
+    });
+
+    sess.cleanupTimer = setTimeout(() => {
+      if (activeSpinSession === sess) {
+        activeSpinSession = null;
+      }
+    }, Math.ceil((totalSec + 0.08) * 1000));
+
+    return { stop: stopRecordSpinSound };
+  }
+
+  function playRecordSpinStart(durationMs) {
+    return playRecordSpinSound(durationMs);
   }
 
   // スタンプ着弾前の「溜め（タメ）」の控えめな上昇気配音
@@ -367,12 +545,17 @@ window.YugenSound = (function () {
     playKizamu,
     playKizamuHoldTick,
     playKizamuHoldRelease,
+    playRecordSpinSound,
+    stopRecordSpinSound,
     playRecordSpinStart,
     playStampTensionCue,
     playStampSound,
     startDemoLoop,
     stopDemoLoop,
-    setKizamuSacred(flag) { kizamuSacred = !!flag; },
+    setKizamuSacred(flag) {
+      kizamuSacred = !!flag;
+      if (!kizamuSacred) stopRecordSpinSound();
+    },
     isKizamuSacred() { return kizamuSacred; }
   };
 })();

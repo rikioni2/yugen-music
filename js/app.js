@@ -6,6 +6,7 @@
   const HOLD_THRESHOLD_MS = 250;
   const HOLD_TICK_MS = 250;
   const RECORD_SPIN_MS = 960; // 従来の800msから20%延長（CSS・JSタイマー・音・unMuteを一元管理）
+  const PWA_BANNER_DISMISSED_KEY = 'yugen_pwa_banner_dismissed';
   const GENRE_TAGS = (DB && DB.GENRE_TAGS) || [
     'Electronic', 'Rock', 'Lo-Fi', 'Ambient', 'Acoustic', 'Experimental', 'J-Pop', 'IDM'
   ];
@@ -34,6 +35,11 @@
     ignorePopStateTimer: null,
     deferredInstallPrompt: null,
     pwaInstalled: false,
+    insightsTab: 'ear',
+    insightsCollapsed: false,
+    calendarYear: new Date(Date.now() + 9 * 3600 * 1000).getUTCFullYear(),
+    calendarMonth: new Date(Date.now() + 9 * 3600 * 1000).getUTCMonth() + 1,
+    selectedCalendarDateKey: null,
     savedCards: DB ? DB.getLocalCards() : JSON.parse(JSON.stringify(window.YUGEN_DATA.initialSavedCards)),
     cardsLoading: false,
     user: null,
@@ -176,11 +182,30 @@
     }
   }
 
+  function isPwaBannerDismissed() {
+    try {
+      return sessionStorage.getItem(PWA_BANNER_DISMISSED_KEY) === '1';
+    } catch (_) {
+      return false;
+    }
+  }
+
+  function dismissPwaBannerForSession() {
+    try {
+      sessionStorage.setItem(PWA_BANNER_DISMISSED_KEY, '1');
+    } catch (_) {}
+    updateInstallButtonVisibility();
+  }
+
   function updateInstallButtonVisibility() {
+    const installed = state.pwaInstalled || isStandalonePwa();
     const btn = document.getElementById('pwaInstallBtn');
-    if (!btn) return;
-    const hide = state.pwaInstalled || isStandalonePwa();
-    btn.classList.toggle('is-hidden', hide);
+    if (btn) btn.classList.toggle('is-hidden', installed);
+
+    const banner = document.getElementById('pwaInstallBanner');
+    if (banner) {
+      banner.classList.toggle('is-hidden', installed || isPwaBannerDismissed());
+    }
   }
 
   function openInstallGuideModal() {
@@ -680,16 +705,19 @@
     const isGuest = !state.user && DB && DB.isAvailable();
     const initialStatusText = opts.initialStatusText || '保存中…';
 
-    const actionHtml = isGuest
+    const endowmentHtml = isGuest
       ? `
-        <button class="btn-primary-full" data-action="cloud-prompt-login">☁ Googleログインしてクラウド保存</button>
-        <button class="btn-ghost-full" data-action="stamp-go-cards">感性カード一覧を見る</button>
-        <button class="btn-ghost-full" data-action="close-stamp-modal">閉じる</button>
+        <div class="stamp-endowment-box">
+          <span>このカードはこの端末のみ保存中です。Googleログインで消えずに残せます</span>
+          <button type="button" class="stamp-endowment-btn" data-action="cloud-prompt-login">Googleで引き継ぐ</button>
+        </div>
       `
-      : `
-        <button class="btn-primary-full" data-action="stamp-go-cards">感性カード一覧を見る</button>
-        <button class="btn-ghost-full" data-action="close-stamp-modal">閉じる</button>
-      `;
+      : '';
+
+    const actionHtml = `
+      <button class="btn-primary-full" data-action="stamp-go-cards">感性カード一覧を見る</button>
+      <button class="btn-ghost-full" data-action="close-stamp-modal">閉じる</button>
+    `;
 
     body.innerHTML = `
       <div class="stamp-card ${tex.className} ${inkClass}">
@@ -722,6 +750,7 @@
         </div>
       </div>
       <div id="stampSaveStatus" class="stamp-save-status">${esc(initialStatusText)}</div>
+      ${endowmentHtml}
       <div class="overlay-actions">
         ${actionHtml}
       </div>
@@ -1004,6 +1033,96 @@
     }
   }
 
+  /* ---- Guest Local Card Safe Migration (uses existing DB.saveKanseiCard without modifying js/db.js) ---- */
+  function getCardDedupKey(c) {
+    if (!c) return '';
+    return [
+      String(c.trackId || ''),
+      String(c.youtubeId || ''),
+      String(c.title || ''),
+      Number(c.totalTaps) || 0,
+      Number(c.peakSec) || 0,
+      Number(c.duration) || 0
+    ].join('|');
+  }
+
+  function getUnsyncedLocalCards() {
+    if (!DB || typeof DB.getLocalCards !== 'function' || !DB.hasCustomLocalCards()) return [];
+    const list = DB.getLocalCards();
+    return list.filter((c) => c && c.source === 'local' && !c.syncedToCloud);
+  }
+
+  async function migrateLocalCardsToCloud(uid) {
+    if (!uid || !DB || !DB.isAvailable()) return { migrated: 0, failed: 0 };
+
+    const rawLocal = DB.hasCustomLocalCards() ? DB.getLocalCards() : [];
+    const unsynced = rawLocal.filter((c) => c && c.source === 'local' && !c.syncedToCloud);
+
+    const pending = state.pendingCloudCard;
+    state.pendingCloudCard = null;
+
+    // 送信候補を組み立て（pendingCloudCard が既に rawLocal に含まれていれば重複させない）
+    const candidates = unsynced.map((card) => ({ card, localRef: card }));
+    if (pending) {
+      const pendingKey = getCardDedupKey(pending);
+      const alreadyInLocal = candidates.some((item) => getCardDedupKey(item.card) === pendingKey);
+      if (!alreadyInLocal) {
+        candidates.unshift({ card: pending, localRef: null });
+      }
+    }
+
+    if (candidates.length === 0) return { migrated: 0, failed: 0 };
+
+    let existingCloud = [];
+    try {
+      existingCloud = await DB.getKanseiCards(uid);
+    } catch (err) {
+      console.warn('[Migration] Failed to fetch existing cloud cards:', err);
+      // 既存クラウド一覧が取れない場合は重複防止のため引き継ぎを見送り、端末データを保全
+      return { migrated: 0, failed: candidates.length };
+    }
+
+    const cloudKeys = new Set(existingCloud.map(getCardDedupKey));
+    let migrated = 0;
+    let failed = 0;
+    let localMutated = false;
+
+    for (const item of candidates) {
+      const key = getCardDedupKey(item.card);
+      if (cloudKeys.has(key)) {
+        // すでにクラウドに同一カードが存在する場合はスキップし同期済みマークのみ付与
+        if (item.localRef) {
+          item.localRef.syncedToCloud = true;
+          item.localRef.syncedUid = uid;
+          localMutated = true;
+        }
+        continue;
+      }
+
+      try {
+        const created = await DB.saveKanseiCard(uid, item.card);
+        cloudKeys.add(key);
+        migrated += 1;
+        // 保存成功後のみ同期済み扱いに更新（失敗時は元データを一切失わない）
+        if (item.localRef) {
+          item.localRef.syncedToCloud = true;
+          item.localRef.syncedUid = uid;
+          item.localRef.cloudId = created.id;
+          localMutated = true;
+        }
+      } catch (err) {
+        console.error('[Migration] Failed to migrate card:', err);
+        failed += 1;
+      }
+    }
+
+    if (localMutated && typeof DB.saveLocalCards === 'function') {
+      DB.saveLocalCards(rawLocal);
+    }
+
+    return { migrated, failed };
+  }
+
   async function handleAuthUserChange(user) {
     state.authReady = true;
     state.user = user || null;
@@ -1015,6 +1134,7 @@
       state.creatorTracks = [];
       state.creatorForm.artistName = '';
       state.creatorForm.artistOverridden = false;
+      state.selectedCalendarDateKey = null;
       renderHeaderAuth();
       await loadSavedCards();
       if (state.tab === 'creator') renderCreator();
@@ -1046,18 +1166,15 @@
 
     renderHeaderAuth();
 
-    if (state.pendingCloudCard) {
-      const cardToUpload = state.pendingCloudCard;
-      state.pendingCloudCard = null;
-      closeCloudPromptModal();
-      closeStampModal();
-      try {
-        await DB.saveKanseiCard(user.uid, cardToUpload);
-        showToast('感性カードをクラウドに保存しました！');
-      } catch (err) {
-        console.error('[Cards] Pending card upload failed:', err);
-        showToast('クラウド保存に失敗しました');
-      }
+    closeCloudPromptModal();
+    const stampOpen = document.getElementById('stampModal')?.classList.contains('open');
+    if (stampOpen) closeStampModal();
+
+    const migration = await migrateLocalCardsToCloud(user.uid);
+    if (migration.migrated > 0 && migration.failed === 0) {
+      showToast(`端末の感性カード ${migration.migrated} 枚をクラウドへ引き継ぎました！`);
+    } else if (migration.failed > 0) {
+      showToast('一部のカード引き継ぎに失敗しました（端末データは保持されています）');
     }
 
     await Promise.all([
@@ -1164,6 +1281,9 @@
     if (state.recordSpinTimer) {
       clearTimeout(state.recordSpinTimer);
       state.recordSpinTimer = null;
+    }
+    if (window.YugenSound && typeof window.YugenSound.stopRecordSpinSound === 'function') {
+      window.YugenSound.stopRecordSpinSound();
     }
     if (state.player.muteCheckTimer) {
       clearTimeout(state.player.muteCheckTimer);
@@ -1339,7 +1459,7 @@
     const letterSheet = document.getElementById('letterModalBody');
     if (letterSheet) letterSheet.classList.add('is-spinning-launch');
 
-    window.YugenSound.playRecordSpinStart(RECORD_SPIN_MS);
+    window.YugenSound.playRecordSpinSound(RECORD_SPIN_MS);
     vibrateSafe([12, 18, 22]);
 
     // 2タップ目のユーザー操作イベント内で同期的に裏側プレイヤーを準備し mute() → playVideo()
@@ -1420,22 +1540,358 @@
     `;
   }
 
+  /* ---- Phase 2 Retention Loop: Ear Diagnosis & Monthly JST Seal Calendar ---- */
+  function getJstNowParts() {
+    const d = new Date(Date.now() + 9 * 3600 * 1000);
+    const year = d.getUTCFullYear();
+    const month = d.getUTCMonth() + 1;
+    const day = d.getUTCDate();
+    const pad = (n) => String(n).padStart(2, '0');
+    return {
+      year,
+      month,
+      day,
+      hour: d.getUTCHours(),
+      key: `${year}-${pad(month)}-${pad(day)}`
+    };
+  }
+
+  function formatDateKey(y, m, d) {
+    return `${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+  }
+
+  function getCardJstDateKey(card) {
+    if (!card) return null;
+    if (typeof card.createdAtMs === 'number' && card.createdAtMs > 0) {
+      const d = new Date(card.createdAtMs + 9 * 3600 * 1000);
+      return formatDateKey(d.getUTCFullYear(), d.getUTCMonth() + 1, d.getUTCDate());
+    }
+    if (typeof card.date === 'string') {
+      const nowJst = new Date(Date.now() + 9 * 3600 * 1000);
+      const s = card.date.trim();
+      if (s === 'たった今' || s.startsWith('今日')) {
+        return formatDateKey(nowJst.getUTCFullYear(), nowJst.getUTCMonth() + 1, nowJst.getUTCDate());
+      }
+      if (s.startsWith('昨日')) {
+        const yd = new Date(nowJst.getTime() - 86400000);
+        return formatDateKey(yd.getUTCFullYear(), yd.getUTCMonth() + 1, yd.getUTCDate());
+      }
+      const daysAgo = s.match(/^(\d+)日前/);
+      if (daysAgo) {
+        const past = new Date(nowJst.getTime() - Number(daysAgo[1]) * 86400000);
+        return formatDateKey(past.getUTCFullYear(), past.getUTCMonth() + 1, past.getUTCDate());
+      }
+      const md = s.match(/^(\d{1,2})\/(\d{1,2})/);
+      if (md) {
+        const m = Number(md[1]);
+        const day = Number(md[2]);
+        let y = nowJst.getUTCFullYear();
+        const curM = nowJst.getUTCMonth() + 1;
+        const curD = nowJst.getUTCDate();
+        if (m > curM || (m === curM && day > curD)) y -= 1;
+        return formatDateKey(y, m, day);
+      }
+    }
+    return null;
+  }
+
+  function getRealSavedCards() {
+    return (state.savedCards || []).filter((c) => c && c.source !== 'sample');
+  }
+
+  function computeEarDiagnosis(realCards) {
+    const count = realCards.length;
+    if (count === 0) return { count: 0 };
+
+    const avgBins = new Array(DENSITY_BINS).fill(0);
+    let peakRatioSum = 0;
+    let midnightCount = 0;
+    let spiceCount = 0;
+    const tagWeights = {};
+
+    realCards.forEach((c) => {
+      const dur = Math.max(1, Number(c.duration) || 60);
+      const peakSec = Math.max(0, Math.min(dur, Number(c.peakSec) || 0));
+      peakRatioSum += peakSec / dur;
+
+      const rawBins = Array.isArray(c.bins) && c.bins.length > 0
+        ? c.bins
+        : (Array.isArray(c.density) ? c.density : []);
+      const resampled = DB && typeof DB.resampleBins === 'function'
+        ? DB.resampleBins(rawBins, DENSITY_BINS)
+        : new Array(DENSITY_BINS).fill(0);
+      const maxBin = Math.max(0.0001, ...resampled);
+      for (let i = 0; i < DENSITY_BINS; i++) {
+        avgBins[i] += resampled[i] / maxBin;
+      }
+
+      // 深夜帯（21:00〜25:00 JST = 21, 22, 23, 0時）判定
+      const h = getJstHourFromCard(c);
+      if (h >= 21 || h === 0) midnightCount += 1;
+
+      // スパイス枠判定
+      const tex = getCardTextureMeta(c);
+      if (tex.slot === 'スパイス枠') spiceCount += 1;
+
+      // ジャンル・ムードタグ集計（欠損安全）
+      const tags = (Array.isArray(c.tags) && c.tags.length > 0)
+        ? c.tags
+        : String(c.genre || '').split('/').map((x) => x.trim()).filter(Boolean);
+      const weight = Math.max(1, Math.min(30, Number(c.totalTaps) || 1));
+      tags.forEach((tg) => {
+        if (!tg) return;
+        tagWeights[tg] = (tagWeights[tg] || 0) + weight;
+      });
+    });
+
+    for (let i = 0; i < DENSITY_BINS; i++) {
+      avgBins[i] = Number((avgBins[i] / count).toFixed(3));
+    }
+
+    const avgPeakRatio = peakRatioSum / count;
+    const totalMass = avgBins.reduce((acc, v) => acc + v, 0);
+    const sortedBins = avgBins.slice().sort((a, b) => b - a);
+    const top6Sum = sortedBins.slice(0, 6).reduce((acc, v) => acc + v, 0);
+    const topShare = totalMass > 0 ? top6Sum / totalMass : 0;
+
+    let typeTitle = '全編エモ浸り型';
+    let typeDesc = '特定の1点だけでなく、曲全体の空気感やうねりに広く共鳴して浸るタイプです。';
+    if (avgPeakRatio < 0.28) {
+      typeTitle = 'イントロ偏愛型';
+      typeDesc = '曲の冒頭や立ち上がりの音色に一瞬で心を掴まれる、鋭い第一印象センサーの持ち主です。';
+    } else if (avgPeakRatio >= 0.68) {
+      typeTitle = '落ちサビ・終盤直撃型';
+      typeDesc = '後半の転調や落ちサビ、余韻へ向かう展開で一気に感情が揺さぶられるタイプです。';
+    } else if (topShare >= 0.34) {
+      typeTitle = 'サビ頂点ハンター型';
+      typeDesc = '楽曲の中でもっともエネルギーが集まる瞬間をピンポイントで射抜く反応傾向です。';
+    }
+
+    const subTitles = [];
+    if (midnightCount / count >= 0.5) subTitles.push('🌙 深夜共鳴リスナー');
+    if (spiceCount / count >= 0.35) subTitles.push('✦ スパイス開拓者');
+
+    const topTags = Object.keys(tagWeights)
+      .sort((a, b) => tagWeights[b] - tagWeights[a])
+      .slice(0, 3);
+
+    return {
+      count,
+      provisional: count < 3,
+      remainingForFull: Math.max(0, 3 - count),
+      typeTitle,
+      typeDesc,
+      subTitles,
+      topTags,
+      avgBins
+    };
+  }
+
+  function renderEarDiagnosisHtml(realCards) {
+    const diag = computeEarDiagnosis(realCards);
+    if (diag.count === 0) {
+      return `
+        <div class="ear-empty">
+          最初の1曲を刻むと、あなたの耳の傾向が見え始めます。<br />
+          「今日の3曲」から気になった封筒を開いてみましょう。
+        </div>
+      `;
+    }
+
+    const svgHtml = buildDensitySvg(diag.avgBins, {
+      id: 'ear-avg',
+      stroke: 'var(--accent)',
+      fillTop: 'var(--primary)',
+      fillBot: 'rgba(200, 138, 59, 0.04)',
+      showPeak: true,
+      peakLabel: '★ 反応の山'
+    });
+
+    const subBadgesHtml = diag.subTitles.length > 0
+      ? `<div class="ear-sub-badges">${diag.subTitles.map((s) => `<span class="ear-sub-badge">${esc(s)}</span>`).join('')}</div>`
+      : '';
+
+    const tagsHtml = diag.topTags.length > 0
+      ? `<div class="ear-tags-row"><span>よく反応するタグ：</span>${diag.topTags.map((t) => `<span class="ear-tag"># ${esc(t)}</span>`).join('')}</div>`
+      : '';
+
+    return `
+      <div class="ear-diag-head">
+        <div>
+          <div class="ear-type-label">あなたの聴感プロファイル（${diag.count}曲分析）</div>
+          <h4 class="ear-type-title">${esc(diag.typeTitle)}</h4>
+        </div>
+        ${diag.provisional
+          ? `<span class="ear-badge-provisional">暫定診断（あと${diag.remainingForFull}曲で精度アップ）</span>`
+          : `<span class="ear-sub-badge">診断確定</span>`}
+      </div>
+      ${subBadgesHtml}
+      <div class="ear-mini-graph">${svgHtml}</div>
+      <p class="ear-desc">${esc(diag.typeDesc)}</p>
+      ${tagsHtml}
+    `;
+  }
+
+  function renderSealCalendarHtml(realCards) {
+    const now = getJstNowParts();
+    const y = state.calendarYear || now.year;
+    const m = state.calendarMonth || now.month;
+    const isCurrentMonth = (y === now.year && m === now.month);
+
+    const byDate = {};
+    let monthCardsCount = 0;
+    const monthPrefix = `${y}-${String(m).padStart(2, '0')}-`;
+
+    realCards.forEach((c) => {
+      const key = getCardJstDateKey(c);
+      if (!key || !key.startsWith(monthPrefix)) return;
+      if (!byDate[key]) byDate[key] = [];
+      byDate[key].push(c);
+      monthCardsCount += 1;
+    });
+
+    const activeDays = Object.keys(byDate).length;
+    const firstWeekday = new Date(Date.UTC(y, m - 1, 1)).getUTCDay();
+    const daysInMonth = new Date(Date.UTC(y, m, 0)).getUTCDate();
+
+    const cells = [];
+    for (let i = 0; i < firstWeekday; i++) {
+      cells.push('<div class="cal-cell is-empty"></div>');
+    }
+
+    for (let day = 1; day <= daysInMonth; day++) {
+      const key = formatDateKey(y, m, day);
+      const dayCards = byDate[key] || [];
+      const hasSeal = dayCards.length > 0;
+      const isToday = key === now.key;
+      const isSelected = state.selectedCalendarDateKey === key;
+
+      let sealHtml = '';
+      if (hasSeal) {
+        const tex = getCardTextureMeta(dayCards[0]);
+        const sealClass = tex.slot === 'スパイス枠'
+          ? 'seal-spice'
+          : (tex.slot === 'サブ枠' ? 'seal-sub' : 'seal-main');
+        const multiClass = dayCards.length >= 2 ? ' seal-multi' : '';
+        const label = dayCards.length >= 2 ? String(dayCards.length) : '刻';
+        sealHtml = `<span class="cal-seal ${sealClass}${multiClass}">${esc(label)}</span>`;
+      }
+
+      const cls = [
+        'cal-cell',
+        isToday ? 'is-today' : '',
+        hasSeal ? 'has-seal' : '',
+        isSelected ? 'is-selected' : ''
+      ].filter(Boolean).join(' ');
+
+      if (hasSeal) {
+        cells.push(`
+          <button type="button" class="${cls}" data-action="cal-select-date" data-date="${key}" title="${y}/${m}/${day}（${dayCards.length}枚）">
+            <span class="cal-day-num">${day}</span>
+            ${sealHtml}
+          </button>
+        `);
+      } else {
+        cells.push(`<div class="${cls}"><span class="cal-day-num">${day}</span></div>`);
+      }
+    }
+
+    return `
+      <div class="cal-head">
+        <div class="cal-nav-group">
+          <button type="button" class="cal-nav-btn" data-action="cal-prev-month" aria-label="前月">&lt;</button>
+          <span class="cal-month-label">${y}年${m}月</span>
+          <button type="button" class="cal-nav-btn" data-action="cal-next-month" aria-label="翌月" ${isCurrentMonth ? 'disabled' : ''}>&gt;</button>
+        </div>
+        <span class="cal-summary">今月 ${activeDays}日 開封 ／ 合計 ${monthCardsCount}枚</span>
+      </div>
+      <div class="cal-weekdays">
+        <span>日</span><span>月</span><span>火</span><span>水</span><span>木</span><span>金</span><span>土</span>
+      </div>
+      <div class="cal-grid">${cells.join('')}</div>
+    `;
+  }
+
+  function renderCardsInsights() {
+    const root = document.getElementById('cardsInsightsRoot');
+    if (!root) return;
+
+    const realCards = getRealSavedCards();
+    const bodyHtml = state.insightsTab === 'calendar'
+      ? renderSealCalendarHtml(realCards)
+      : renderEarDiagnosisHtml(realCards);
+
+    root.innerHTML = `
+      <div class="insights-card">
+        <div class="insights-bar">
+          <div class="insights-tabs">
+            <button type="button" class="insights-tab ${state.insightsTab === 'ear' ? 'active' : ''}" data-action="set-insights-tab" data-it="ear">🎧 耳の傾向</button>
+            <button type="button" class="insights-tab ${state.insightsTab === 'calendar' ? 'active' : ''}" data-action="set-insights-tab" data-it="calendar">🗓 封印シール帳</button>
+          </div>
+          <button type="button" class="insights-fold-btn" data-action="toggle-insights-fold" aria-label="表示切替">
+            ${state.insightsCollapsed ? '▾' : '▴'}
+          </button>
+        </div>
+        <div class="insights-body ${state.insightsCollapsed ? 'is-collapsed' : ''}">
+          ${bodyHtml}
+        </div>
+      </div>
+    `;
+  }
+
   /* ---- Render Saved Kansei Cards ---- */
   function renderSavedCards() {
     const banner = document.getElementById('cardsAuthBanner');
     if (banner) {
       if (!state.user) {
-        banner.innerHTML = `
-          <div class="cloud-banner">
-            <div class="cloud-banner-text">
-              <strong>☁ クラウド保存に切り替えられます</strong>
-              未ログイン時はこの端末（localStorage）に保存されます。Googleログインでクラウド同期が可能です。
+        const unsyncedCount = getUnsyncedLocalCards().length;
+        if (unsyncedCount >= 1) {
+          banner.innerHTML = `
+            <div class="cloud-banner">
+              <div class="cloud-banner-text">
+                <strong>☁ この端末の ${unsyncedCount} 枚をクラウドに引き継ぐ</strong>
+                Googleログインすると、端末内の感性カードを消えずにクラウドへ残せます。
+              </div>
+              <button class="cloud-banner-btn" data-action="cards-login">引き継ぐ</button>
             </div>
-            <button class="cloud-banner-btn" data-action="cards-login">ログイン</button>
+          `;
+        } else {
+          banner.innerHTML = `
+            <div class="cloud-banner">
+              <div class="cloud-banner-text">
+                <strong>☁ クラウド保存に対応しています</strong>
+                未ログイン時はこの端末に保存されます。Googleログインで同期できます。
+              </div>
+              <button class="cloud-banner-btn" data-action="cards-login">ログイン</button>
+            </div>
+          `;
+        }
+      } else {
+        banner.innerHTML = '';
+      }
+    }
+
+    renderCardsInsights();
+
+    const filterBar = document.getElementById('cardsDateFilterBar');
+    const selectedDate = state.selectedCalendarDateKey;
+    const allCards = state.savedCards || [];
+    const visibleCards = selectedDate
+      ? allCards.filter((c) => c && c.source !== 'sample' && getCardJstDateKey(c) === selectedDate)
+      : allCards;
+
+    if (filterBar) {
+      if (selectedDate) {
+        const parts = selectedDate.split('-');
+        const label = `${parts[0]}/${Number(parts[1])}/${Number(parts[2])}`;
+        filterBar.innerHTML = `
+          <div class="cal-filter-bar">
+            <span>🗓 ${esc(label)} の感性カード（${visibleCards.length}枚）</span>
+            <button type="button" class="cal-filter-clear" data-action="cal-clear-date">すべて表示</button>
           </div>
         `;
       } else {
-        banner.innerHTML = '';
+        filterBar.innerHTML = '';
       }
     }
 
@@ -1447,17 +1903,19 @@
       return;
     }
 
-    if (!state.savedCards || state.savedCards.length === 0) {
-      el.innerHTML = `
-        <div class="empty-state-box">
-          まだ保存された感性カードがありません。<br />
-          「今日の3曲」から楽曲を聴いて、心が動いた瞬間を刻んでみましょう。
-        </div>
-      `;
+    if (visibleCards.length === 0) {
+      el.innerHTML = selectedDate
+        ? `<div class="empty-state-box">この日の感性カードはありません。</div>`
+        : `
+          <div class="empty-state-box">
+            まだ保存された感性カードがありません。<br />
+            「今日の3曲」から楽曲を聴いて、心が動いた瞬間を刻んでみましょう。
+          </div>
+        `;
       return;
     }
 
-    el.innerHTML = state.savedCards.map((c) => {
+    el.innerHTML = visibleCards.map((c) => {
       const dur = c.duration || 60;
       const ytUrl = `https://www.youtube.com/watch?v=${c.youtubeId}`;
       const tex = getCardTextureMeta(c);
@@ -2711,7 +3169,12 @@
   }
 
   document.addEventListener('visibilitychange', () => {
-    if (document.hidden) endHold({ triggerBurst: false });
+    if (document.hidden) {
+      endHold({ triggerBurst: false });
+      if (window.YugenSound && typeof window.YugenSound.stopRecordSpinSound === 'function') {
+        window.YugenSound.stopRecordSpinSound();
+      }
+    }
   });
   window.addEventListener('blur', () => endHold({ triggerBurst: false }));
 
@@ -2990,8 +3453,57 @@
       handlePwaInstallClick();
       return;
     }
+    if (action === 'dismiss-pwa-banner') {
+      dismissPwaBannerForSession();
+      return;
+    }
     if (action === 'close-install-guide') {
       closeInstallGuideModal();
+      return;
+    }
+    if (action === 'set-insights-tab') {
+      state.insightsTab = target.dataset.it === 'calendar' ? 'calendar' : 'ear';
+      state.insightsCollapsed = false;
+      renderCardsInsights();
+      return;
+    }
+    if (action === 'toggle-insights-fold') {
+      state.insightsCollapsed = !state.insightsCollapsed;
+      renderCardsInsights();
+      return;
+    }
+    if (action === 'cal-prev-month') {
+      if (state.calendarMonth <= 1) {
+        state.calendarYear -= 1;
+        state.calendarMonth = 12;
+      } else {
+        state.calendarMonth -= 1;
+      }
+      renderCardsInsights();
+      return;
+    }
+    if (action === 'cal-next-month') {
+      const now = getJstNowParts();
+      if (state.calendarYear < now.year || (state.calendarYear === now.year && state.calendarMonth < now.month)) {
+        if (state.calendarMonth >= 12) {
+          state.calendarYear += 1;
+          state.calendarMonth = 1;
+        } else {
+          state.calendarMonth += 1;
+        }
+        renderCardsInsights();
+      }
+      return;
+    }
+    if (action === 'cal-select-date') {
+      const key = target.dataset.date || null;
+      state.selectedCalendarDateKey = (state.selectedCalendarDateKey === key) ? null : key;
+      renderSavedCards();
+      return;
+    }
+    if (action === 'cal-clear-date') {
+      state.selectedCalendarDateKey = null;
+      renderSavedCards();
       return;
     }
     if (action === 'logout') {

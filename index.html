@@ -41,6 +41,16 @@
     <main class="main-content">
       <!-- View 1: Home (Today's 3 Tracks) -->
       <section id="view-home" class="view-section active">
+        <div id="pwaInstallBanner" class="pwa-install-banner is-hidden" role="region" aria-label="ホーム画面に追加案内">
+          <img src="/icons/icon-192.png" class="pwa-banner-ico" alt="" width="30" height="30" />
+          <div class="pwa-banner-copy">
+            <strong>アプリとしてホーム画面に追加</strong>
+            <span>全画面で快適に開けます</span>
+          </div>
+          <button type="button" class="pwa-banner-cta" data-action="pwa-install">追加する</button>
+          <button type="button" class="pwa-banner-close" data-action="dismiss-pwa-banner" aria-label="案内を閉じる">×</button>
+        </div>
+
         <div class="section-intro">
           <h2>今日の3通が届いています</h2>
           <p>封筒を開いて手紙を読み、レコードを回して聴き始めてください。心が動いた瞬間を連打・長押しで刻めます。</p>
@@ -69,6 +79,8 @@
         </div>
 
         <div id="cardsAuthBanner"></div>
+        <div id="cardsInsightsRoot" class="insights-root"></div>
+        <div id="cardsDateFilterBar"></div>
 
         <div class="influence-card">
           <div class="influence-head">
@@ -98,7 +110,7 @@
       <button type="button" id="pwaInstallBtn" class="pwa-install-btn" data-action="pwa-install">
         ＋ ホーム画面に追加
       </button>
-      <span id="appVersionBadge" class="app-version-text">YUGEN MUSIC v12</span>
+      <span id="appVersionBadge" class="app-version-text">YUGEN MUSIC v13</span>
     </footer>
 
     <nav class="bottom-nav">
