@@ -1,7 +1,7 @@
 (function () {
   const MAX_BOOST = 20;
   const PLAY_CONSUME_SEC = 15;
-  const DENSITY_BINS = 48;
+  const DENSITY_BINS = 60;
 
   const state = {
     tab: 'home',
@@ -28,7 +28,8 @@
       consumed: false,
       timer: null,
       taps: [],
-      density: new Array(DENSITY_BINS).fill(0)
+      density: new Array(DENSITY_BINS).fill(0),
+      startAtSec: 0
     }
   };
 
@@ -48,6 +49,12 @@
 
   const fmtTime = (s) => `${Math.floor(s / 60)}:${String(Math.floor(s) % 60).padStart(2, '0')}`;
 
+  function extractYouTubeId(urlOrId) {
+    if (!urlOrId) return 'jfKfPfyJRdk';
+    const m = urlOrId.match(/(?:v=|youtu\.be\/|embed\/)([A-Za-z0-9_-]{11})/);
+    return m ? m[1] : urlOrId.slice(0, 11);
+  }
+
   let toastTimer = null;
   function showToast(msg) {
     const el = document.getElementById('toast');
@@ -58,11 +65,42 @@
     toastTimer = setTimeout(() => el.classList.remove('show'), 2600);
   }
 
-  /* ---- Smooth Mountain Density SVG Builder ---- */
+  /* ---- Extract TOP 3 Peak Timestamps ---- */
+  function extractTopPeaks(bins, duration, count) {
+    const dur = Math.max(1, duration || 60);
+    const n = bins.length;
+    const minGap = Math.max(2, Math.floor(n / 10));
+    const candidates = bins.map((v, i) => ({ idx: i, val: v }))
+      .filter((x) => x.val > 0)
+      .sort((a, b) => b.val - a.val);
+
+    const selected = [];
+    for (const c of candidates) {
+      if (selected.length >= (count || 3)) break;
+      const tooClose = selected.some((s) => Math.abs(s.idx - c.idx) < minGap);
+      if (!tooClose) {
+        selected.push({
+          idx: c.idx,
+          sec: Math.round((c.idx / Math.max(1, n - 1)) * dur),
+          taps: Math.max(1, Math.round(c.val))
+        });
+      }
+    }
+    return selected;
+  }
+
+  /* ---- 5-Point Time Axis HTML ---- */
+  function buildTimeTicksHtml(duration) {
+    const dur = Math.max(1, duration || 60);
+    const pts = [0, 0.25, 0.5, 0.75, 1].map((r) => fmtTime(Math.round(dur * r)));
+    return `<div class="time-ticks">${pts.map((p) => `<span>${p}</span>`).join('')}</div>`;
+  }
+
+  /* ---- Sharp Mountain Density SVG Builder ---- */
   function buildDensitySvg(bins, options) {
     const opts = options || {};
     const W = 320;
-    const H = 72;
+    const H = 76;
     const padTop = 14;
     const baseLine = H - 4;
     const usableH = baseLine - padTop;
@@ -70,39 +108,42 @@
     const maxVal = Math.max(opts.minScale || 1, ...bins);
 
     const pts = bins.map((v, i) => {
-      const x = (i / (n - 1)) * W;
+      const x = (i / Math.max(1, n - 1)) * W;
       const y = baseLine - (v / maxVal) * usableH;
       return { x, y, v };
     });
 
-    // Smooth quadratic curve path
+    // Crisp polyline-like curve for sharp peak visibility
     let lineD = `M ${pts[0].x.toFixed(1)} ${pts[0].y.toFixed(1)}`;
-    for (let i = 0; i < pts.length - 1; i++) {
-      const xc = ((pts[i].x + pts[i + 1].x) / 2).toFixed(1);
-      const yc = ((pts[i].y + pts[i + 1].y) / 2).toFixed(1);
-      lineD += ` Q ${pts[i].x.toFixed(1)} ${pts[i].y.toFixed(1)}, ${xc} ${yc}`;
+    for (let i = 1; i < pts.length; i++) {
+      const prev = pts[i - 1];
+      const curr = pts[i];
+      const midX = ((prev.x + curr.x) / 2).toFixed(1);
+      lineD += ` C ${midX} ${prev.y.toFixed(1)}, ${midX} ${curr.y.toFixed(1)}, ${curr.x.toFixed(1)} ${curr.y.toFixed(1)}`;
     }
-    const last = pts[pts.length - 1];
-    lineD += ` T ${last.x.toFixed(1)} ${last.y.toFixed(1)}`;
     const areaD = `${lineD} L ${W} ${baseLine} L 0 ${baseLine} Z`;
 
     const gradId = 'dg-' + (opts.id || 'live');
     const strokeCol = opts.stroke || '#F5C66C';
-    const fillTop = opts.fillTop || 'rgba(245, 198, 108, 0.72)';
-    const fillBot = opts.fillBot || 'rgba(245, 198, 108, 0.04)';
+    const fillTop = opts.fillTop || 'rgba(245, 198, 108, 0.85)';
+    const fillBot = opts.fillBot || 'rgba(245, 198, 108, 0.05)';
 
-    // Playhead (for live player)
+    // Subtle vertical grid lines at 25%, 50%, 75%
+    const gridHtml = [0.25, 0.5, 0.75].map((r) => {
+      const gx = (W * r).toFixed(1);
+      return `<line x1="${gx}" y1="4" x2="${gx}" y2="${baseLine}" stroke="rgba(160,160,160,0.18)" stroke-width="1" stroke-dasharray="2 3" />`;
+    }).join('');
+
     let playheadHtml = '';
     if (typeof opts.progress === 'number') {
       const px = Math.max(0, Math.min(W, opts.progress * W));
       playheadHtml = `
         <line x1="0" y1="${baseLine}" x2="${px.toFixed(1)}" y2="${baseLine}" stroke="${strokeCol}" stroke-width="2.5" />
-        <line x1="${px.toFixed(1)}" y1="4" x2="${px.toFixed(1)}" y2="${baseLine}" stroke="rgba(255,255,255,0.65)" stroke-width="1.5" stroke-dasharray="3 3" />
+        <line x1="${px.toFixed(1)}" y1="2" x2="${px.toFixed(1)}" y2="${baseLine}" stroke="rgba(255,255,255,0.75)" stroke-width="1.5" />
         <circle cx="${px.toFixed(1)}" cy="${baseLine}" r="3.5" fill="#FFFFFF" />
       `;
     }
 
-    // Peak Pin (for saved Kansei cards)
     let peakHtml = '';
     if (opts.showPeak) {
       const actualMax = Math.max(...bins);
@@ -112,7 +153,7 @@
         const labelX = Math.max(44, Math.min(W - 44, p.x));
         const labelText = opts.peakLabel || '★ 最高潮';
         peakHtml = `
-          <line x1="${p.x.toFixed(1)}" y1="${p.y.toFixed(1)}" x2="${p.x.toFixed(1)}" y2="${baseLine}" stroke="${strokeCol}" stroke-width="1" stroke-dasharray="2 2" opacity="0.7" />
+          <line x1="${p.x.toFixed(1)}" y1="${p.y.toFixed(1)}" x2="${p.x.toFixed(1)}" y2="${baseLine}" stroke="${strokeCol}" stroke-width="1.2" stroke-dasharray="2 2" opacity="0.8" />
           <circle cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="4" fill="${strokeCol}" stroke="#fff" stroke-width="1.5" />
           <text x="${labelX.toFixed(1)}" y="11" text-anchor="middle" font-size="9.5" font-weight="800" fill="${strokeCol}">${labelText}</text>
         `;
@@ -127,14 +168,57 @@
             <stop offset="100%" stop-color="${fillBot}" />
           </linearGradient>
         </defs>
-        <line x1="0" y1="${baseLine}" x2="${W}" y2="${baseLine}" stroke="rgba(160,160,160,0.28)" stroke-width="1" />
+        ${gridHtml}
+        <line x1="0" y1="${baseLine}" x2="${W}" y2="${baseLine}" stroke="rgba(160,160,160,0.3)" stroke-width="1" />
         <path d="${areaD}" fill="url(#${gradId})" />
-        <path d="${lineD}" fill="none" stroke="${strokeCol}" stroke-width="2" stroke-linecap="round" />
+        <path d="${lineD}" fill="none" stroke="${strokeCol}" stroke-width="2.2" stroke-linecap="round" />
         ${playheadHtml}
         ${peakHtml}
       </svg>
     `;
   }
+
+  /* ---- Interactive Scrub Tooltip for Any Graph ---- */
+  function handleGraphScrub(container, clientX) {
+    const binsRaw = container.dataset.bins;
+    const dur = Number(container.dataset.duration || 60);
+    if (!binsRaw) return;
+    const bins = binsRaw.split(',').map(Number);
+    const rect = container.getBoundingClientRect();
+    const ratio = Math.max(0, Math.min(1, (clientX - rect.left) / Math.max(1, rect.width)));
+    const sec = Math.round(ratio * dur);
+    const idx = Math.min(bins.length - 1, Math.floor(ratio * bins.length));
+    const taps = Math.round(bins[idx] || 0);
+
+    let tip = container.querySelector('.scrub-tooltip');
+    if (!tip) {
+      tip = document.createElement('div');
+      tip.className = 'scrub-tooltip';
+      container.appendChild(tip);
+    }
+    const clampedPct = Math.max(14, Math.min(86, ratio * 100));
+    tip.style.left = clampedPct + '%';
+    tip.textContent = `${fmtTime(sec)} ｜ ${taps}刻み`;
+    tip.classList.add('show');
+  }
+
+  function hideGraphScrub(container) {
+    const tip = container.querySelector('.scrub-tooltip');
+    if (tip) tip.classList.remove('show');
+  }
+
+  document.addEventListener('pointerdown', (e) => {
+    const g = e.target.closest('[data-scrub-graph]');
+    if (g) handleGraphScrub(g, e.clientX);
+  });
+  document.addEventListener('pointermove', (e) => {
+    if (e.buttons === 0 && e.pointerType === 'mouse') return;
+    const g = e.target.closest('[data-scrub-graph]');
+    if (g) handleGraphScrub(g, e.clientX);
+  });
+  document.addEventListener('pointerup', () => {
+    document.querySelectorAll('[data-scrub-graph]').forEach(hideGraphScrub);
+  });
 
   /* ---- Theme & Countdown ---- */
   function applyTheme() {
@@ -262,7 +346,30 @@
     }, 440);
   }
 
-  /* ---- Render Saved Kansei Cards (Smooth Mountain Graph) ---- */
+  /* ---- Build TOP3 Peak Chips HTML ---- */
+  function buildPeakChipsHtml(bins, duration, meta) {
+    const peaks = extractTopPeaks(bins, duration, 3);
+    if (peaks.length === 0) return '';
+    const medals = ['🥇', '🥈', '🥉'];
+    return `
+      <div class="peak-chips">
+        ${peaks.map((p, i) => `
+          <button class="peak-chip ${i === 0 ? 'rank-1' : ''}"
+            data-action="seek-preview"
+            data-yt="${meta.youtubeId}"
+            data-title="${meta.title}"
+            data-artist="${meta.artist}"
+            data-genre="${meta.genre}"
+            data-duration="${duration}"
+            data-sec="${p.sec}">
+            ${medals[i]} ${fmtTime(p.sec)} (${p.taps}刻み) ▶
+          </button>
+        `).join('')}
+      </div>
+    `;
+  }
+
+  /* ---- Render Saved Kansei Cards ---- */
   function renderSavedCards() {
     const el = document.getElementById('savedCardsList');
     if (!el) return;
@@ -277,6 +384,12 @@
         showPeak: true,
         peakLabel: `★ ${fmtTime(c.peakSec)} 最高潮`
       });
+      const chipsHtml = buildPeakChipsHtml(c.bins, dur, {
+        youtubeId: c.youtubeId,
+        title: c.title,
+        artist: c.artist,
+        genre: c.genre
+      });
       return `
         <article class="kansei-card">
           <div class="kansei-head">
@@ -286,14 +399,12 @@
             </div>
             <span class="kansei-count">✦ ${c.totalTaps}刻み</span>
           </div>
-          <div class="kansei-svg-wrap">
+          <div class="kansei-svg-wrap" data-scrub-graph="1" data-bins="${c.bins.join(',')}" data-duration="${dur}">
             ${svgHtml}
-            <div class="kansei-axis">
-              <span>0:00</span>
-              <span>最も心が動いた瞬間：${fmtTime(c.peakSec)}</span>
-              <span>${fmtTime(dur)}</span>
-            </div>
+            ${buildTimeTicksHtml(dur)}
           </div>
+          <div class="kansei-meta">盛り上がりTOP3（タップで2秒前から再生）：</div>
+          ${chipsHtml}
           <div class="kansei-actions">
             <a class="btn-outline" href="${ytUrl}" target="_blank" rel="noopener">YouTubeで開く・保存</a>
             <button class="btn-outline" data-action="copy-url" data-url="${ytUrl}">URLコピー</button>
@@ -333,13 +444,21 @@
 
     const listHtml = filtered.map((t) => {
       const expanded = state.expandedTrackId === t.id;
+      const dur = t.duration || 180;
+      const ytId = extractYouTubeId(t.youtubeUrl);
       const svgHtml = buildDensitySvg(t.bins, {
         id: 'cr-' + t.id,
         stroke: '#F3D179',
-        fillTop: 'rgba(212, 175, 55, 0.65)',
+        fillTop: 'rgba(212, 175, 55, 0.72)',
         fillBot: 'rgba(212, 175, 55, 0.04)',
         showPeak: true,
-        peakLabel: '★ ピーク'
+        peakLabel: '★ 最多反応'
+      });
+      const chipsHtml = buildPeakChipsHtml(t.bins, dur, {
+        youtubeId: ytId,
+        title: t.title,
+        artist: 'Creator Studio',
+        genre: t.genre
       });
       return `
         <div class="creator-track ${expanded ? 'expanded' : ''}">
@@ -353,8 +472,13 @@
             </button>
           </div>
           <div class="heatmap-drawer">
-            <div style="font-size:0.74rem; color:var(--text-sub); margin-bottom:4px;">秒単位 感情ヒートマップ</div>
-            <div class="kansei-svg-wrap">${svgHtml}</div>
+            <div style="font-size:0.74rem; color:var(--text-sub); margin-bottom:4px;">秒単位 感情ヒートマップ（なぞると秒数表示）</div>
+            <div class="kansei-svg-wrap" data-scrub-graph="1" data-bins="${t.bins.join(',')}" data-duration="${dur}">
+              ${svgHtml}
+              ${buildTimeTicksHtml(dur)}
+            </div>
+            <div style="font-size:0.72rem; color:var(--text-sub); margin-top:6px;">反応TOP3（タップで2秒前から頭出し確認）：</div>
+            ${chipsHtml}
           </div>
         </div>
       `;
@@ -410,7 +534,7 @@
     }
   }
 
-  function mountYouTubePlayer(videoId) {
+  function mountYouTubePlayer(videoId, startSec) {
     destroyYouTubePlayer();
     const host = document.getElementById('ytPlayerHost');
     if (!host) return;
@@ -425,6 +549,8 @@
       return;
     }
 
+    const seekStart = Math.max(0, Math.floor(startSec || 0));
+
     state.ytPlayer = new window.YT.Player('ytPlayerInner', {
       width: '100%',
       height: '100%',
@@ -433,12 +559,16 @@
         autoplay: 1,
         playsinline: 1,
         rel: 0,
-        modestbranding: 1
+        modestbranding: 1,
+        start: seekStart
       },
       events: {
         onReady: (ev) => {
           const dur = ev.target.getDuration();
           if (dur && dur > 0) state.player.duration = Math.floor(dur);
+          if (seekStart > 0) {
+            try { ev.target.seekTo(seekStart, true); } catch (_) {}
+          }
           renderLiveDensity();
           try { ev.target.playVideo(); } catch (_) {}
         },
@@ -459,19 +589,12 @@
   }
 
   /* ---- Player Modal ---- */
-  function openPlayer(trackId) {
-    const track = state.dailyTracks.find((t) => t.id === trackId);
-    if (!track) return;
-    if (track.playsLeft <= 0) {
-      showToast('この曲の本日の再生回数上限に達しました');
-      return;
-    }
-
+  function openPlayerWithTrack(track, startAtSec) {
     state.player.track = track;
-    state.player.sec = 0;
+    state.player.sec = startAtSec || 0;
     state.player.duration = track.duration || 60;
     state.player.listenedSec = 0;
-    state.player.consumed = false;
+    state.player.consumed = !!track.isPreview;
     state.player.taps = [];
     state.player.density = new Array(DENSITY_BINS).fill(0);
     state.player.playing = false;
@@ -489,7 +612,7 @@
     document.getElementById('playerModal').classList.add('open');
     window.YugenVisuals.startFluid(state.theme);
     window.YugenSound.stopDemoLoop();
-    mountYouTubePlayer(track.youtubeId);
+    mountYouTubePlayer(track.youtubeId, startAtSec || 0);
 
     clearInterval(state.player.timer);
     state.player.timer = setInterval(() => {
@@ -512,6 +635,16 @@
     }, 500);
   }
 
+  function openPlayer(trackId) {
+    const track = state.dailyTracks.find((t) => t.id === trackId);
+    if (!track) return;
+    if (track.playsLeft <= 0) {
+      showToast('この曲の本日の再生回数上限に達しました');
+      return;
+    }
+    openPlayerWithTrack(track, 0);
+  }
+
   function checkPlayConsume() {
     const t = state.player.track;
     if (!t || state.player.consumed) return;
@@ -530,13 +663,17 @@
     const sec = Math.floor(state.player.sec);
     const progress = Math.min(1, sec / dur);
 
+    wrap.dataset.scrubGraph = '1';
+    wrap.dataset.bins = state.player.density.map((v) => v.toFixed(1)).join(',');
+    wrap.dataset.duration = String(dur);
+
     wrap.innerHTML = buildDensitySvg(state.player.density, {
       id: 'live',
       progress,
-      minScale: 3.5,
+      minScale: 2.2,
       stroke: '#F5C66C',
-      fillTop: 'rgba(245, 198, 108, 0.78)',
-      fillBot: 'rgba(245, 198, 108, 0.04)'
+      fillTop: 'rgba(245, 198, 108, 0.88)',
+      fillBot: 'rgba(245, 198, 108, 0.05)'
     });
 
     document.getElementById('timeNow').textContent = fmtTime(sec);
@@ -570,17 +707,25 @@
     state.player.taps.push(currentSec);
     document.getElementById('kizamuCounter').textContent = `${state.player.taps.length} 回刻みました`;
 
-    // Add smooth Gaussian mountain bump around current timestamp
+    // Sharp pinpoint spike for immediate visual punch
     const dur = Math.max(1, state.player.duration);
     const centerIdx = Math.min(DENSITY_BINS - 1, Math.floor((currentSec / dur) * DENSITY_BINS));
-    const kernel = [0.28, 0.68, 1.0, 0.68, 0.28];
-    for (let k = -2; k <= 2; k++) {
+    const kernel = [0.22, 1.0, 0.22];
+    for (let k = -1; k <= 1; k++) {
       const idx = centerIdx + k;
       if (idx >= 0 && idx < DENSITY_BINS) {
-        state.player.density[idx] += kernel[k + 2];
+        state.player.density[idx] += kernel[k + 1];
       }
     }
     renderLiveDensity();
+
+    const wrap = document.getElementById('densityWrap');
+    if (wrap) {
+      wrap.classList.remove('pulse-hit');
+      void wrap.offsetWidth;
+      wrap.classList.add('pulse-hit');
+      setTimeout(() => wrap.classList.remove('pulse-hit'), 220);
+    }
 
     window.YugenSound.playKizamu();
     if (navigator.vibrate) {
@@ -604,7 +749,7 @@
 
   function finishAndSaveCard() {
     const t = state.player.track;
-    if (t && state.player.taps.length > 0) {
+    if (t && state.player.taps.length > 0 && !t.isPreview) {
       const dur = Math.max(1, state.player.duration);
       const bins = state.player.density.slice();
       const maxVal = Math.max(...bins);
@@ -670,6 +815,21 @@
     }
     if (action === 'toggle-envelope') { handleToggleEnvelope(target.dataset.id); return; }
     if (action === 'open-player') { e.stopPropagation(); openPlayer(target.dataset.id); return; }
+    if (action === 'seek-preview') {
+      const sec = Number(target.dataset.sec || 0);
+      const startFrom = Math.max(0, sec - 2);
+      showToast(`${fmtTime(sec)} の2秒前（${fmtTime(startFrom)}）から頭出し再生します`);
+      openPlayerWithTrack({
+        id: 'preview-' + Date.now(),
+        title: target.dataset.title || 'Preview',
+        artist: target.dataset.artist || '',
+        genre: target.dataset.genre || '',
+        youtubeId: target.dataset.yt,
+        duration: Number(target.dataset.duration || 180),
+        isPreview: true
+      }, startFrom);
+      return;
+    }
     if (action === 'close-player') { closePlayer(); return; }
     if (action === 'finish-card') { finishAndSaveCard(); return; }
     if (action === 'kizamu') { handleKizamuTap(e); return; }
@@ -693,7 +853,7 @@
         window.YugenSound.stopDemoLoop();
         state.player.sec = 0;
         state.player.playing = false;
-        mountYouTubePlayer(state.player.track.youtubeId);
+        mountYouTubePlayer(state.player.track.youtubeId, 0);
         target.textContent = 'デモ音源へ切替';
       }
       renderLiveDensity();
@@ -745,6 +905,7 @@
         title,
         genre,
         youtubeUrl: url || 'https://www.youtube.com/watch?v=jfKfPfyJRdk',
+        duration: 180,
         boosted: false,
         deliveries: 1,
         taps: 0,
