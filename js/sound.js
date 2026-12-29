@@ -11,14 +11,17 @@ window.YugenSound = (function () {
     futuristicClose: null
   };
 
-  function initMp3() {
+    function initMp3() {
     try {
       mp3Bank.futuristicOpen = new Audio('./sounds/futuristic-open.mp3');
       mp3Bank.futuristicOpen.preload = 'auto';
+      mp3Bank.futuristicOpen.volume = 0.3; // 0.0〜1.0で調整（0.25〜0.35が目安）
       mp3Bank.futuristicClose = new Audio('./sounds/futuristic-close.mp3');
       mp3Bank.futuristicClose.preload = 'auto';
+      mp3Bank.futuristicClose.volume = 0.3; // 0.0〜1.0で調整
     } catch (_) {}
   }
+
   initMp3();
 
   function ensureCtx() {
