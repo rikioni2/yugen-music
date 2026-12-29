@@ -1,4 +1,4 @@
-const CACHE_NAME = 'yugen-music-v16';
+const CACHE_NAME = 'yugen-music-v17';
 const ASSETS = [
   '/',
   '/index.html',
@@ -13,7 +13,9 @@ const ASSETS = [
   '/sounds/futuristic-open.mp3',
   '/sounds/futuristic-close.mp3',
   '/icons/icon-192.png',
-  '/icons/icon-512.png'
+  '/icons/icon-512.png',
+  '/icons/icon-192-maskable.png',
+  '/icons/icon-512-maskable.png'
 ];
 
 const EXCLUDED_HOSTS = [
@@ -73,6 +75,27 @@ self.addEventListener('activate', (event) => {
 self.addEventListener('fetch', (event) => {
   if (event.request.method !== 'GET') return;
   if (shouldBypassCache(event.request.url)) return;
+
+  let pathname = '';
+  try {
+    pathname = new URL(event.request.url).pathname;
+  } catch (_) {}
+
+  // manifest.json はアイコン・PWAメタ情報更新を即時反映させるため network-first
+  if (pathname === '/manifest.json') {
+    event.respondWith(
+      fetch(event.request)
+        .then((response) => {
+          if (response && response.status === 200 && response.type === 'basic') {
+            const copy = response.clone();
+            caches.open(CACHE_NAME).then((cache) => cache.put(event.request, copy));
+          }
+          return response;
+        })
+        .catch(() => caches.match(event.request))
+    );
+    return;
+  }
 
   event.respondWith(
     caches.match(event.request).then((cached) => {
