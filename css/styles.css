@@ -2870,3 +2870,266 @@ body.theme-futuristic .stamp-endowment-btn { color: #06101D; }
   border-radius: 999px;
   cursor: pointer;
 }
+
+/* =========================================================
+   v16: 3通コンプリート金印, ミニ図鑑, 累計ランク, 反応ピーク安定度
+   ========================================================= */
+.cal-cell.is-complete {
+  border-color: #FFF0B2;
+  background: linear-gradient(150deg, rgba(244, 206, 113, 0.28), rgba(181, 117, 30, 0.14));
+  box-shadow: inset 0 0 10px rgba(255, 240, 178, 0.22);
+}
+.cal-seal.seal-complete {
+  width: 24px;
+  height: 24px;
+  color: #241706;
+  font-size: 0.72rem;
+  background: radial-gradient(circle at 32% 28%, #FFF8D6 0%, #F4CE71 45%, #B8801C 100%);
+  box-shadow:
+    0 0 0 1.5px #FFF4C2,
+    0 0 12px rgba(244, 206, 113, 0.85),
+    inset 0 1px 1px rgba(255, 255, 255, 0.85);
+}
+.cal-complete-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-size: 0.64rem;
+  font-weight: 900;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: linear-gradient(135deg, #FCE3A1, #D49C42);
+  color: #241706;
+  margin-left: 6px;
+}
+
+/* 累計刻印ランク エンブレム */
+.rank-emblem {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 0.63rem;
+  font-weight: 800;
+  padding: 2px 8px;
+  border-radius: 999px;
+  letter-spacing: 0.03em;
+  white-space: nowrap;
+}
+.rank-emblem.rank-novice {
+  background: rgba(255, 255, 255, 0.08);
+  color: #C8BC9E;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+}
+.rank-emblem.rank-bronze {
+  background: linear-gradient(135deg, rgba(205, 134, 78, 0.28), rgba(138, 78, 36, 0.26));
+  color: #F2C39B;
+  border: 1px solid rgba(205, 134, 78, 0.62);
+}
+.rank-emblem.rank-silver {
+  background: linear-gradient(135deg, rgba(220, 230, 244, 0.26), rgba(136, 152, 174, 0.24));
+  color: #EEF5FF;
+  border: 1px solid rgba(208, 222, 240, 0.68);
+  box-shadow: 0 0 8px rgba(208, 222, 240, 0.24);
+}
+.rank-emblem.rank-gold {
+  background: linear-gradient(135deg, #FCE5A2, #D4A13A);
+  color: #221606;
+  border: 1px solid #FFF5CC;
+  box-shadow: 0 0 10px rgba(244, 206, 113, 0.45);
+}
+
+/* 通常感性カードの控えめな熟練ランク表示（金縁特別パネルより確実に控えめ） */
+.kansei-card .rank-emblem.rank-novice {
+  background: var(--surface-2);
+  color: var(--text-sub);
+  border-color: var(--border);
+}
+.kansei-card .rank-emblem.rank-bronze {
+  background: rgba(186, 114, 62, 0.12);
+  color: #9A5B2C;
+  border-color: rgba(186, 114, 62, 0.42);
+}
+.kansei-card .rank-emblem.rank-silver {
+  background: rgba(128, 148, 174, 0.14);
+  color: #4D637E;
+  border-color: rgba(128, 148, 174, 0.48);
+}
+body.theme-futuristic .kansei-card .rank-emblem.rank-bronze { color: #F2C39B; }
+body.theme-futuristic .kansei-card .rank-emblem.rank-silver { color: #DCE9F9; }
+.kansei-card.card-rank-bronze {
+  border-color: rgba(196, 126, 72, 0.42);
+}
+.kansei-card.card-rank-silver {
+  border-color: rgba(164, 184, 208, 0.52);
+}
+.kansei-card.card-rank-gold {
+  border-color: rgba(212, 175, 55, 0.55);
+  box-shadow: var(--shadow), inset 0 0 0 1px rgba(244, 213, 122, 0.18);
+}
+.kansei-head-right {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+/* 10曲解放：反応ピークの安定度 */
+.stability-box {
+  margin-top: 10px;
+  padding: 9px 10px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.045);
+  border: 1px solid rgba(212, 175, 55, 0.28);
+}
+.stability-locked {
+  font-size: 0.7rem;
+  font-weight: 700;
+  color: #C8BC9E;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.stability-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 5px;
+}
+.stability-label {
+  font-size: 0.68rem;
+  font-weight: 800;
+  color: #F4DE9B;
+}
+.stability-score {
+  font-size: 0.76rem;
+  font-weight: 900;
+  color: #FFF4D4;
+}
+.stability-bar {
+  height: 5px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.1);
+  overflow: hidden;
+  margin-bottom: 6px;
+}
+.stability-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #6EA8E8, #E6C15A);
+}
+.stability-desc {
+  margin: 0;
+  font-size: 0.7rem;
+  line-height: 1.48;
+  color: #E2D7BE;
+}
+
+/* 未開拓「ジャンル・ムード・枠・時間帯」ミニ図鑑 */
+.codex-box {
+  margin-top: 10px;
+  padding: 9px 10px;
+  border-radius: 10px;
+  background: rgba(8, 10, 18, 0.45);
+  border: 1px solid rgba(212, 175, 55, 0.26);
+}
+.codex-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.codex-title-wrap {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.codex-title {
+  font-size: 0.72rem;
+  font-weight: 800;
+  color: #FFF4D4;
+}
+.codex-ratio {
+  font-size: 0.66rem;
+  font-weight: 800;
+  color: #F4D57A;
+}
+.codex-toggle-btn {
+  border: 1px solid rgba(212, 175, 55, 0.38);
+  background: rgba(212, 175, 55, 0.12);
+  color: #F8DF8E;
+  font-size: 0.66rem;
+  font-weight: 800;
+  padding: 4px 9px;
+  border-radius: 999px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.codex-progress-track {
+  height: 4px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.1);
+  overflow: hidden;
+  margin-top: 7px;
+}
+.codex-progress-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #B58424, #F4D57A);
+  transition: width 0.3s ease;
+}
+.codex-body {
+  margin-top: 9px;
+  padding-top: 8px;
+  border-top: 1px dashed rgba(212, 175, 55, 0.24);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.codex-body.is-collapsed {
+  display: none;
+}
+.codex-group-label {
+  font-size: 0.62rem;
+  font-weight: 700;
+  color: #B8AC90;
+  margin-bottom: 4px;
+}
+.codex-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+.codex-chip {
+  border-radius: 999px;
+  padding: 3px 8px;
+  font-size: 0.64rem;
+  font-weight: 700;
+  cursor: pointer;
+  transition: transform 0.12s ease;
+}
+.codex-chip:active { transform: scale(0.95); }
+.codex-chip.is-found {
+  background: rgba(212, 175, 55, 0.22);
+  color: #FFF2C2;
+  border: 1px solid rgba(244, 213, 122, 0.58);
+}
+.codex-chip.is-locked {
+  background: rgba(255, 255, 255, 0.03);
+  color: rgba(200, 188, 158, 0.48);
+  border: 1px dashed rgba(200, 188, 158, 0.24);
+}
+.codex-hint-line {
+  font-size: 0.67rem;
+  font-weight: 700;
+  color: #F4DE9B;
+  padding: 5px 8px;
+  border-radius: 8px;
+  background: rgba(212, 175, 55, 0.1);
+  border: 1px solid rgba(212, 175, 55, 0.24);
+}
+.codex-hint-line:empty {
+  display: none;
+}

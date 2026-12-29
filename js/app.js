@@ -37,6 +37,8 @@
     pwaInstalled: false,
     insightsTab: 'ear',
     insightsCollapsed: false,
+    codexOpen: false,
+    codexHint: '',
     calendarYear: new Date(Date.now() + 9 * 3600 * 1000).getUTCFullYear(),
     calendarMonth: new Date(Date.now() + 9 * 3600 * 1000).getUTCMonth() + 1,
     selectedCalendarDateKey: null,
@@ -708,13 +710,18 @@
     const projectedCount = typeof opts.projectedCount === 'number'
       ? opts.projectedCount
       : (getRealSavedCards().length + 1);
+    const masteryRank = getMasteryRank(projectedCount);
     let diagHookText = '';
     if (projectedCount <= 4) {
-      diagHookText = `🎧 耳の傾向：基本診断まで あと ${5 - projectedCount} 曲`;
+      diagHookText = `🎧 あと ${5 - projectedCount} 曲で「基本診断」＆「ブロンズ刻印」解放`;
     } else if (projectedCount <= 9) {
-      diagHookText = `🎧 耳の傾向：精密分析まで あと ${10 - projectedCount} 曲`;
+      diagHookText = `🎧 あと ${10 - projectedCount} 曲で「精密分析」＆「反応ピークの安定度」解放`;
+    } else if (projectedCount <= 14) {
+      diagHookText = `◈ あと ${15 - projectedCount} 曲で「シルバー刻印」ランクへ昇格`;
+    } else if (projectedCount <= 29) {
+      diagHookText = `✦ あと ${30 - projectedCount} 曲で最上位「ゴールド刻印」ランクへ昇格`;
     } else {
-      diagHookText = `✦ ${projectedCount}曲目の刻印を記録しました`;
+      diagHookText = `✦ ゴールド刻印・通算 ${projectedCount} 曲目の刻印を記録しました`;
     }
     const diagHookHtml = diagHookText
       ? `<div class="stamp-diag-hook">${esc(diagHookText)}</div>`
@@ -738,6 +745,7 @@
       <div class="stamp-card ${tex.className} ${inkClass}">
         <div class="stamp-seal-row">
           <span class="stamp-header-tag">✦ KANSEI CARD</span>
+          <span class="rank-emblem ${masteryRank.className}">${masteryRank.icon} ${esc(masteryRank.label)}</span>
           <span class="kansei-count">✦ ${card.totalTaps}刻み</span>
         </div>
         <div class="stamp-reveal-meta">
@@ -1615,6 +1623,238 @@
     return (state.savedCards || []).filter((c) => c && c.source !== 'sample');
   }
 
+  /* ---- v16: Mastery Rank, Peak Stability, Discovery Codex, 3-Slot Complete ---- */
+  function getMasteryRank(count) {
+    const n = Math.max(0, Number(count) || 0);
+    if (n >= 30) {
+      return { tier: 'gold', label: 'ゴールド刻印', icon: '✦', className: 'rank-gold', cardClass: 'card-rank-gold' };
+    }
+    if (n >= 15) {
+      return { tier: 'silver', label: 'シルバー刻印', icon: '◈', className: 'rank-silver', cardClass: 'card-rank-silver' };
+    }
+    if (n >= 5) {
+      return { tier: 'bronze', label: 'ブロンズ刻印', icon: '◆', className: 'rank-bronze', cardClass: 'card-rank-bronze' };
+    }
+    return { tier: 'novice', label: '見習いリスナー', icon: '○', className: 'rank-novice', cardClass: '' };
+  }
+
+  function isDateComplete3Slots(dayCards) {
+    if (!Array.isArray(dayCards) || dayCards.length < 3) return false;
+    const slots = new Set();
+    dayCards.forEach((c) => {
+      const slot = getCardTextureMeta(c).slot;
+      if (slot === 'メイン枠' || slot === 'サブ枠' || slot === 'スパイス枠') {
+        slots.add(slot);
+      }
+    });
+    return slots.has('メイン枠') && slots.has('サブ枠') && slots.has('スパイス枠');
+  }
+
+  function getCardTimeBand(card) {
+    if (!card) return null;
+    let h = null;
+    if (typeof card.createdAtMs === 'number' && card.createdAtMs > 0) {
+      const d = new Date(card.createdAtMs + 9 * 3600 * 1000);
+      h = d.getUTCHours();
+    } else if (typeof card.date === 'string') {
+      const s = card.date.trim();
+      const m = s.match(/(\d{1,2}):(\d{2})/);
+      if (m) {
+        h = Number(m[1]);
+      } else if (s === 'たった今') {
+        h = getJstNowParts().hour;
+      }
+    }
+    if (h === null || Number.isNaN(h)) return null;
+    if (h >= 5 && h <= 10) return '朝';
+    if (h >= 11 && h <= 16) return '昼';
+    if (h >= 17 && h <= 20) return '夕';
+    return '夜';
+  }
+
+  function computePeakStability(realCards) {
+    const count = Array.isArray(realCards) ? realCards.length : 0;
+    if (count < 10) {
+      return { unlocked: false, remaining: 10 - count };
+    }
+    const ratios = realCards.map((c) => {
+      const dur = Math.max(1, Number(c.duration) || 60);
+      const peakSec = Math.max(0, Math.min(dur, Number(c.peakSec) || 0));
+      return peakSec / dur;
+    });
+    const mean = ratios.reduce((acc, r) => acc + r, 0) / ratios.length;
+    const variance = ratios.reduce((acc, r) => acc + Math.pow(r - mean, 2), 0) / ratios.length;
+    const std = Math.sqrt(variance);
+    const score = Math.round(Math.max(0, Math.min(100, (1 - Math.min(0.4, std) / 0.4) * 100)));
+
+    let typeLabel = 'バランス反応型';
+    let desc = '曲ごとの聴きどころに素直に反応しつつ、自分の軸も安定しています。';
+    if (score >= 75) {
+      typeLabel = '一点集中型';
+      desc = '毎回ほぼ同じ展開タイミングで心が動く、芯の通った聴き方です。';
+    } else if (score < 45) {
+      typeLabel = '気分自在型';
+      desc = '曲やその日の気分に応じて、イントロから終盤まで自在に惹かれるタイプです。';
+    }
+
+    return { unlocked: true, score, typeLabel, desc };
+  }
+
+  function renderPeakStabilityHtml(realCards) {
+    const st = computePeakStability(realCards);
+    if (!st.unlocked) {
+      return `
+        <div class="stability-box">
+          <div class="stability-locked">🔒 あと ${st.remaining} 曲で『反応ピークの安定度』が解放</div>
+        </div>
+      `;
+    }
+    return `
+      <div class="stability-box">
+        <div class="stability-head">
+          <span class="stability-label">🎯 反応ピークの安定度：${esc(st.typeLabel)}</span>
+          <span class="stability-score">${st.score} / 100</span>
+        </div>
+        <div class="stability-bar" role="progressbar" aria-valuenow="${st.score}" aria-valuemin="0" aria-valuemax="100" aria-label="反応ピークの安定度">
+          <div class="stability-fill" style="width:${st.score}%"></div>
+        </div>
+        <p class="stability-desc">${esc(st.desc)}</p>
+      </div>
+    `;
+  }
+
+  function computeDiscoveryCodex(realCards) {
+    const genreCounts = {};
+    const moodCounts = {};
+    const slotCounts = { 'メイン枠': 0, 'サブ枠': 0, 'スパイス枠': 0 };
+    const bandCounts = { '朝': 0, '昼': 0, '夕': 0, '夜': 0 };
+
+    const genreLookup = {};
+    GENRE_TAGS.forEach((g) => {
+      genreCounts[g] = 0;
+      genreLookup[g.toLowerCase()] = g;
+    });
+    const moodLookup = {};
+    MOOD_TAGS.forEach((m) => {
+      moodCounts[m] = 0;
+      moodLookup[m.toLowerCase()] = m;
+    });
+
+    (realCards || []).forEach((c) => {
+      const cardTagSet = new Set();
+      if (Array.isArray(c.tags)) c.tags.forEach((t) => { if (t) cardTagSet.add(String(t).trim()); });
+      if (Array.isArray(c.genres)) c.genres.forEach((t) => { if (t) cardTagSet.add(String(t).trim()); });
+      if (Array.isArray(c.moods)) c.moods.forEach((t) => { if (t) cardTagSet.add(String(t).trim()); });
+      if (typeof c.genre === 'string') {
+        c.genre.split('/').forEach((t) => {
+          const trimmed = t.trim();
+          if (trimmed) cardTagSet.add(trimmed);
+        });
+      }
+
+      cardTagSet.forEach((rawTag) => {
+        const key = rawTag.toLowerCase();
+        if (genreLookup[key]) genreCounts[genreLookup[key]] += 1;
+        if (moodLookup[key]) moodCounts[moodLookup[key]] += 1;
+      });
+
+      const slot = getCardTextureMeta(c).slot;
+      if (slot && Object.prototype.hasOwnProperty.call(slotCounts, slot)) {
+        slotCounts[slot] += 1;
+      }
+
+      const band = getCardTimeBand(c);
+      if (band && Object.prototype.hasOwnProperty.call(bandCounts, band)) {
+        bandCounts[band] += 1;
+      }
+    });
+
+    const groups = [
+      {
+        name: 'ジャンル',
+        items: GENRE_TAGS.map((g) => ({ shortLabel: g, label: g, count: genreCounts[g] || 0 }))
+      },
+      {
+        name: 'ムード',
+        items: MOOD_TAGS.map((m) => ({ shortLabel: m, label: m, count: moodCounts[m] || 0 }))
+      },
+      {
+        name: '3つの枠',
+        items: ['メイン枠', 'サブ枠', 'スパイス枠'].map((s) => ({ shortLabel: s, label: s, count: slotCounts[s] || 0 }))
+      },
+      {
+        name: '時間帯（JST）',
+        items: [
+          { shortLabel: '朝', label: '朝（5〜10時）', count: bandCounts['朝'] || 0 },
+          { shortLabel: '昼', label: '昼（11〜16時）', count: bandCounts['昼'] || 0 },
+          { shortLabel: '夕', label: '夕（17〜20時）', count: bandCounts['夕'] || 0 },
+          { shortLabel: '夜 21時〜', label: '夜（21時〜翌4時）', count: bandCounts['夜'] || 0 }
+        ]
+      }
+    ];
+
+    let total = 0;
+    let done = 0;
+    groups.forEach((grp) => {
+      grp.items.forEach((it) => {
+        total += 1;
+        if (it.count > 0) done += 1;
+      });
+    });
+
+    return { groups, done, total };
+  }
+
+  function renderDiscoveryCodexHtml(realCards) {
+    const codex = computeDiscoveryCodex(realCards);
+    const pct = codex.total > 0 ? Math.round((codex.done / codex.total) * 100) : 0;
+
+    const groupsHtml = codex.groups.map((grp) => {
+      const chips = grp.items.map((it) => {
+        const found = it.count > 0;
+        const text = found ? `${it.shortLabel} ×${it.count}` : `🔒 ${it.shortLabel}`;
+        return `
+          <button
+            type="button"
+            class="codex-chip ${found ? 'is-found' : 'is-locked'}"
+            data-action="codex-inspect"
+            data-group="${esc(grp.name)}"
+            data-label="${esc(it.label)}"
+            data-count="${it.count}"
+            title="${esc(it.label)}（${found ? it.count + '回刻印' : '未開拓'}）"
+          >${esc(text)}</button>
+        `;
+      }).join('');
+      return `
+        <div>
+          <div class="codex-group-label">${esc(grp.name)}</div>
+          <div class="codex-grid">${chips}</div>
+        </div>
+      `;
+    }).join('');
+
+    return `
+      <div class="codex-box">
+        <div class="codex-head">
+          <div class="codex-title-wrap">
+            <span class="codex-title">📖 開拓ミニ図鑑</span>
+            <span class="codex-ratio">開拓度 ${codex.done} / ${codex.total}</span>
+          </div>
+          <button type="button" class="codex-toggle-btn" data-action="toggle-codex" aria-expanded="${state.codexOpen ? 'true' : 'false'}">
+            ${state.codexOpen ? '閉じる ▴' : '図鑑を見る ▾'}
+          </button>
+        </div>
+        <div class="codex-progress-track" role="progressbar" aria-valuenow="${pct}" aria-valuemin="0" aria-valuemax="100" aria-label="ミニ図鑑の開拓度">
+          <div class="codex-progress-fill" style="width:${pct}%"></div>
+        </div>
+        <div class="codex-body ${state.codexOpen ? '' : 'is-collapsed'}">
+          ${groupsHtml}
+          <div id="codexHintLine" class="codex-hint-line">${esc(state.codexHint || '')}</div>
+        </div>
+      </div>
+    `;
+  }
+
   function computeEarDiagnosis(realCards) {
     const count = realCards.length;
     if (count === 0) return { count: 0 };
@@ -1731,14 +1971,23 @@
 
   function renderEarDiagnosisHtml(realCards) {
     const diag = computeEarDiagnosis(realCards);
+    const rank = getMasteryRank(diag.count);
+    const rankBadgeHtml = `<span class="rank-emblem ${rank.className}">${rank.icon} ${esc(rank.label)}</span>`;
     const accuracyHtml = buildEarAccuracyHtml(diag.count);
+    const stabilityHtml = renderPeakStabilityHtml(realCards);
+    const codexHtml = renderDiscoveryCodexHtml(realCards);
 
     if (diag.count === 0) {
       return `
-        <div class="ear-empty">
-          <strong>耳の傾向診断</strong>
+        <div class="ear-diag-head">
+          <div class="ear-empty" style="text-align:left;padding:0;">
+            <strong>耳の傾向診断</strong>
+          </div>
+          ${rankBadgeHtml}
         </div>
         ${accuracyHtml}
+        ${stabilityHtml}
+        ${codexHtml}
       `;
     }
 
@@ -1774,13 +2023,18 @@
           <div class="ear-type-label">あなたの聴感プロファイル（${diag.count}曲分析）</div>
           <h4 class="ear-type-title">${esc(diag.typeTitle)}</h4>
         </div>
-        ${stageBadge}
+        <div class="kansei-head-right">
+          ${rankBadgeHtml}
+          ${stageBadge}
+        </div>
       </div>
       ${subBadgesHtml}
       ${accuracyHtml}
       <div class="ear-mini-graph">${svgHtml}</div>
       <p class="ear-desc">${esc(diag.typeDesc)}</p>
       ${tagsHtml}
+      ${stabilityHtml}
+      ${codexHtml}
     `;
   }
 
@@ -1802,7 +2056,9 @@
       monthCardsCount += 1;
     });
 
-    const activeDays = Object.keys(byDate).length;
+    const dateKeys = Object.keys(byDate);
+    const activeDays = dateKeys.length;
+    const completeDays = dateKeys.filter((k) => isDateComplete3Slots(byDate[k])).length;
     const firstWeekday = new Date(Date.UTC(y, m - 1, 1)).getUTCDay();
     const daysInMonth = new Date(Date.UTC(y, m, 0)).getUTCDate();
 
@@ -1815,11 +2071,14 @@
       const key = formatDateKey(y, m, day);
       const dayCards = byDate[key] || [];
       const hasSeal = dayCards.length > 0;
+      const isComplete = isDateComplete3Slots(dayCards);
       const isToday = key === now.key;
       const isSelected = state.selectedCalendarDateKey === key;
 
       let sealHtml = '';
-      if (hasSeal) {
+      if (isComplete) {
+        sealHtml = `<span class="cal-seal seal-complete" aria-label="3通コンプリート">★</span>`;
+      } else if (hasSeal) {
         const tex = getCardTextureMeta(dayCards[0]);
         const sealClass = tex.slot === 'スパイス枠'
           ? 'seal-spice'
@@ -1833,12 +2092,16 @@
         'cal-cell',
         isToday ? 'is-today' : '',
         hasSeal ? 'has-seal' : '',
+        isComplete ? 'is-complete' : '',
         isSelected ? 'is-selected' : ''
       ].filter(Boolean).join(' ');
 
       if (hasSeal) {
+        const dayTitle = isComplete
+          ? `${y}/${m}/${day}（3通コンプリート・${dayCards.length}枚）`
+          : `${y}/${m}/${day}（${dayCards.length}枚）`;
         cells.push(`
-          <button type="button" class="${cls}" data-action="cal-select-date" data-date="${key}" title="${y}/${m}/${day}（${dayCards.length}枚）">
+          <button type="button" class="${cls}" data-action="cal-select-date" data-date="${key}" title="${dayTitle}">
             <span class="cal-day-num">${day}</span>
             ${sealHtml}
           </button>
@@ -1854,7 +2117,7 @@
           <h4 class="koyomi-title">刻印の暦</h4>
           <span class="koyomi-reading">きざみのこよみ</span>
         </div>
-        <span class="cal-summary">今月 ${activeDays}日 開封 ／ 合計 ${monthCardsCount}枚</span>
+        <span class="cal-summary">今月 ${activeDays}日 開封 ／ コンプリート ${completeDays}日 ／ 合計 ${monthCardsCount}枚</span>
       </div>
       <div class="cal-head">
         <div class="cal-nav-group">
@@ -1946,9 +2209,12 @@
       if (selectedDate) {
         const parts = selectedDate.split('-');
         const label = `${parts[0]}/${Number(parts[1])}/${Number(parts[2])}`;
+        const completeBadgeHtml = isDateComplete3Slots(visibleCards)
+          ? '<span class="cal-complete-badge">✦ 3通コンプリート</span>'
+          : '';
         filterBar.innerHTML = `
           <div class="cal-filter-bar">
-            <span>🗓 ${esc(label)} の感性カード（${visibleCards.length}枚）</span>
+            <span>🗓 ${esc(label)} の感性カード（${visibleCards.length}枚）${completeBadgeHtml}</span>
             <button type="button" class="cal-filter-clear" data-action="cal-clear-date">すべて表示</button>
           </div>
         `;
@@ -1977,10 +2243,17 @@
       return;
     }
 
+    const masteryRank = getMasteryRank(getRealSavedCards().length);
+
     el.innerHTML = visibleCards.map((c) => {
       const dur = c.duration || 60;
       const ytUrl = `https://www.youtube.com/watch?v=${c.youtubeId}`;
       const tex = getCardTextureMeta(c);
+      const isReal = c.source !== 'sample';
+      const rankCardClass = isReal ? masteryRank.cardClass : '';
+      const rankBadgeHtml = isReal
+        ? `<span class="rank-emblem ${masteryRank.className}">${masteryRank.icon} ${esc(masteryRank.label)}</span>`
+        : '';
       const svgHtml = buildDensitySvg(c.bins, {
         id: c.id,
         stroke: 'var(--accent)',
@@ -1997,13 +2270,16 @@
       });
       const sourceLabel = c.source === 'cloud' ? ' ・ ☁ クラウド' : (c.source === 'local' ? ' ・ 端末保存' : '');
       return `
-        <article class="kansei-card ${tex.className}">
+        <article class="kansei-card ${tex.className} ${rankCardClass}">
           <div class="kansei-head">
             <div>
               <h3 class="kansei-title">${esc(c.title)}</h3>
               <div class="kansei-meta">${esc(c.artist)} ・ ${esc(c.genre)} ・ ${esc(c.date)}${sourceLabel}${tex.chipsHtml}</div>
             </div>
-            <span class="kansei-count">✦ ${c.totalTaps}刻み</span>
+            <div class="kansei-head-right">
+              <span class="kansei-count">✦ ${c.totalTaps}刻み</span>
+              ${rankBadgeHtml}
+            </div>
           </div>
           <div class="kansei-svg-wrap" data-scrub-graph="1" data-bins="${c.bins.join(',')}" data-duration="${dur}">
             ${svgHtml}
@@ -3567,6 +3843,26 @@
     if (action === 'cal-clear-date') {
       state.selectedCalendarDateKey = null;
       renderSavedCards();
+      return;
+    }
+    if (action === 'toggle-codex') {
+      state.codexOpen = !state.codexOpen;
+      renderCardsInsights();
+      return;
+    }
+    if (action === 'codex-inspect') {
+      const label = target.dataset.label || '';
+      const group = target.dataset.group || '';
+      const count = Number(target.dataset.count) || 0;
+      state.codexHint = count > 0
+        ? `✦ [${group}]「${label}」は ${count}回 刻印済みです`
+        : `🔒 [${group}]「${label}」は未開拓です。新しい出会いを刻んで解放しましょう`;
+      const hintEl = document.getElementById('codexHintLine');
+      if (hintEl) {
+        hintEl.textContent = state.codexHint;
+      } else {
+        renderCardsInsights();
+      }
       return;
     }
     if (action === 'logout') {
