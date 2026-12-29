@@ -183,22 +183,23 @@ window.YugenSound = (function () {
     playTone(1567.98, 0.09, 0.62, 'triangle', 0.055, true);
   }
 
-  // レコード針落ち＆回転立ち上がり音（2タップ目：効果音OFF時は無音）
-  function playRecordSpinStart() {
+  // レコード針落ち＆回転立ち上がり音（2タップ目：効果音OFF時は無音・durationMs に追従）
+  function playRecordSpinStart(durationMs) {
     userInteracted = true;
     if (!kizamuSacred) return;
     const ac = ensureCtx();
     if (!ac) return;
 
+    const totalSec = Math.max(0.5, Math.min(1.6, (Number(durationMs) || 960) / 1000));
     const now = ac.currentTime;
     // 1. 針が盤面に落ちるごく軽いクリック＋微細なスクラッチ感
     try {
-      const clickDur = 0.024;
+      const clickDur = 0.026;
       const len = Math.max(1, Math.floor(ac.sampleRate * clickDur));
       const buf = ac.createBuffer(1, len, ac.sampleRate);
       const ch = buf.getChannelData(0);
       for (let i = 0; i < len; i++) {
-        ch[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / len, 2.8);
+        ch[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / len, 2.6);
       }
       const src = ac.createBufferSource();
       src.buffer = buf;
@@ -217,22 +218,24 @@ window.YugenSound = (function () {
       src.stop(now + clickDur + 0.01);
     } catch (_) {}
 
-    // 2. ターンテーブルが加速回転する穏やかな立ち上がりトーン
+    // 2. ターンテーブルが加速回転する穏やかな立ち上がりトーン（回転時間に同期）
+    const spinRampEnd = totalSec * 0.62;
+    const spinFadeEnd = totalSec * 0.78;
     const spinOsc = ac.createOscillator();
     const spinGain = ac.createGain();
     spinOsc.type = 'sine';
-    spinOsc.frequency.setValueAtTime(108, now + 0.02);
-    spinOsc.frequency.exponentialRampToValueAtTime(220, now + 0.48);
+    spinOsc.frequency.setValueAtTime(104, now + 0.02);
+    spinOsc.frequency.exponentialRampToValueAtTime(226, now + spinRampEnd);
     spinGain.gain.setValueAtTime(0.0001, now + 0.02);
-    spinGain.gain.linearRampToValueAtTime(0.06, now + 0.18);
-    spinGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.56);
+    spinGain.gain.linearRampToValueAtTime(0.06, now + totalSec * 0.24);
+    spinGain.gain.exponentialRampToValueAtTime(0.0001, now + spinFadeEnd);
     spinOsc.connect(spinGain);
     spinGain.connect(master);
     spinOsc.start(now + 0.02);
-    spinOsc.stop(now + 0.6);
+    spinOsc.stop(now + spinFadeEnd + 0.05);
 
-    playTone(587.33, 0.08, 0.34, 'sine', 0.036, true);
-    playTone(880.0, 0.18, 0.44, 'sine', 0.032, true);
+    playTone(587.33, totalSec * 0.1, totalSec * 0.42, 'sine', 0.036, true);
+    playTone(880.0, totalSec * 0.22, totalSec * 0.52, 'sine', 0.032, true);
   }
 
   // スタンプ着弾前の「溜め（タメ）」の控えめな上昇気配音

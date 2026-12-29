@@ -6,11 +6,13 @@
   <title>有限ミュージック | 心が動いた瞬間を、秒で刻む。</title>
   <meta name="description" content="1日3曲の有限な音楽キュレーション。心が動いた瞬間を秒で刻み、感性カードに残そう。" />
   <meta name="theme-color" content="#182620" />
+  <meta name="mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <meta name="apple-mobile-web-app-title" content="有限ミュージック" />
   <link rel="manifest" href="/manifest.json" />
   <link rel="icon" type="image/png" sizes="192x192" href="/icons/icon-192.png" />
+  <link rel="icon" type="image/png" sizes="512x512" href="/icons/icon-512.png" />
   <link rel="apple-touch-icon" href="/icons/icon-192.png" />
   <link rel="stylesheet" href="/css/styles.css" />
 </head>
@@ -92,8 +94,11 @@
       </section>
     </main>
 
-    <footer class="app-version-footer" aria-label="アプリバージョン">
-      <span id="appVersionBadge">YUGEN MUSIC v11</span>
+    <footer class="app-version-footer" aria-label="アプリ情報">
+      <button type="button" id="pwaInstallBtn" class="pwa-install-btn" data-action="pwa-install">
+        ＋ ホーム画面に追加
+      </button>
+      <span id="appVersionBadge" class="app-version-text">YUGEN MUSIC v12</span>
     </footer>
 
     <nav class="bottom-nav">
@@ -185,6 +190,21 @@
   <div id="accountModal" class="overlay-modal" aria-hidden="true">
     <div class="overlay-sheet">
       <div id="accountModalBody"></div>
+    </div>
+  </div>
+
+  <!-- PWA Install Guide Modal (iOS Safari / Fallback) -->
+  <div id="installGuideModal" class="overlay-modal" aria-hidden="true">
+    <div class="overlay-sheet">
+      <div class="overlay-badge">📲 ホーム画面に追加</div>
+      <h3 class="overlay-title">アプリとしてインストール</h3>
+      <div class="install-guide-list">
+        <p><strong>Chrome：</strong>右上の <code>⋮</code> →「アプリをインストール」または「ホーム画面に追加」</p>
+        <p><strong>Safari：</strong>共有ボタン（□↑）→「ホーム画面に追加」</p>
+      </div>
+      <div class="overlay-actions">
+        <button type="button" class="btn-ghost-full" data-action="close-install-guide">閉じる</button>
+      </div>
     </div>
   </div>
 

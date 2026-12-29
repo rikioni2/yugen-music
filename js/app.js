@@ -5,6 +5,7 @@
   const MAX_TAPS = 1000; // firestore.rules の taps.size() <= 1000 制約と完全一致
   const HOLD_THRESHOLD_MS = 250;
   const HOLD_TICK_MS = 250;
+  const RECORD_SPIN_MS = 960; // 従来の800msから20%延長（CSS・JSタイマー・音・unMuteを一元管理）
   const GENRE_TAGS = (DB && DB.GENRE_TAGS) || [
     'Electronic', 'Rock', 'Lo-Fi', 'Ambient', 'Acoustic', 'Experimental', 'J-Pop', 'IDM'
   ];
@@ -29,6 +30,10 @@
     stampCueTimer: null,
     stampImpactTimer: null,
     stampPendingTrackId: null,
+    ignoreNextPopState: false,
+    ignorePopStateTimer: null,
+    deferredInstallPrompt: null,
+    pwaInstalled: false,
     savedCards: DB ? DB.getLocalCards() : JSON.parse(JSON.stringify(window.YUGEN_DATA.initialSavedCards)),
     cardsLoading: false,
     user: null,
@@ -108,11 +113,122 @@
   }
 
   try {
+    document.documentElement.style.setProperty('--record-spin-ms', RECORD_SPIN_MS + 'ms');
+  } catch (_) {}
+
+  try {
     const savedTheme = localStorage.getItem('yugen_theme');
     if (savedTheme) state.theme = savedTheme;
     const savedInf = localStorage.getItem('yugen_influence');
     if (savedInf) state.influence = savedInf;
   } catch (_) {}
+
+  /* ---- History API (Mobile Back Button / Gesture Guard) ---- */
+  function getOverlayHistoryState() {
+    return (window.history && window.history.state && window.history.state.yugenOverlay) || null;
+  }
+
+  function pushOverlayHistory(kind) {
+    if (!window.history || typeof window.history.pushState !== 'function') return;
+    try {
+      if (!getOverlayHistoryState()) {
+        window.history.pushState({ yugenOverlay: kind }, '');
+      } else {
+        window.history.replaceState({ yugenOverlay: kind }, '');
+      }
+    } catch (_) {}
+  }
+
+  function replaceOverlayHistory(kind) {
+    if (!window.history || typeof window.history.replaceState !== 'function') return;
+    try {
+      if (getOverlayHistoryState()) {
+        window.history.replaceState({ yugenOverlay: kind }, '');
+      } else {
+        window.history.pushState({ yugenOverlay: kind }, '');
+      }
+    } catch (_) {}
+  }
+
+  function popOverlayHistoryIfNeeded() {
+    if (!window.history || typeof window.history.back !== 'function') return;
+    if (!getOverlayHistoryState()) return;
+    state.ignoreNextPopState = true;
+    clearTimeout(state.ignorePopStateTimer);
+    state.ignorePopStateTimer = setTimeout(() => {
+      state.ignoreNextPopState = false;
+      state.ignorePopStateTimer = null;
+    }, 360);
+    try {
+      window.history.back();
+    } catch (_) {
+      state.ignoreNextPopState = false;
+    }
+  }
+
+  /* ---- PWA Installability & Guide Modal ---- */
+  function isStandalonePwa() {
+    try {
+      return (typeof window.matchMedia === 'function' && window.matchMedia('(display-mode: standalone)').matches)
+        || window.navigator.standalone === true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  function updateInstallButtonVisibility() {
+    const btn = document.getElementById('pwaInstallBtn');
+    if (!btn) return;
+    const hide = state.pwaInstalled || isStandalonePwa();
+    btn.classList.toggle('is-hidden', hide);
+  }
+
+  function openInstallGuideModal() {
+    const modal = document.getElementById('installGuideModal');
+    if (!modal) return;
+    modal.classList.add('open');
+    modal.setAttribute('aria-hidden', 'false');
+  }
+
+  function closeInstallGuideModal() {
+    const modal = document.getElementById('installGuideModal');
+    if (!modal) return;
+    modal.classList.remove('open');
+    modal.setAttribute('aria-hidden', 'true');
+  }
+
+  async function handlePwaInstallClick() {
+    if (state.deferredInstallPrompt) {
+      const promptEvent = state.deferredInstallPrompt;
+      state.deferredInstallPrompt = null;
+      try {
+        await promptEvent.prompt();
+        const choice = await promptEvent.userChoice;
+        if (choice && choice.outcome === 'accepted') {
+          state.pwaInstalled = true;
+          updateInstallButtonVisibility();
+        }
+      } catch (_) {
+        openInstallGuideModal();
+      }
+      return;
+    }
+    openInstallGuideModal();
+  }
+
+  window.addEventListener('beforeinstallprompt', (e) => {
+    e.preventDefault();
+    state.deferredInstallPrompt = e;
+    updateInstallButtonVisibility();
+  });
+
+  window.addEventListener('appinstalled', () => {
+    state.deferredInstallPrompt = null;
+    state.pwaInstalled = true;
+    updateInstallButtonVisibility();
+    closeInstallGuideModal();
+    showToast('ホーム画面にアプリをインストールしました');
+  });
 
   const fmtTime = (s) => `${Math.floor(s / 60)}:${String(Math.floor(s) % 60).padStart(2, '0')}`;
 
@@ -613,6 +729,8 @@
 
     modal.classList.add('open');
     modal.setAttribute('aria-hidden', 'false');
+    // プレイヤー→刻印遷移時は history.back() を呼ばず replaceState で上書き（チラ見え防止維持）
+    replaceOverlayHistory('stamp');
 
     // 380ms：0.5秒の「溜め（タメ）」開始に同期した控えめな上昇気配音
     state.stampCueTimer = setTimeout(() => {
@@ -628,7 +746,8 @@
     }, 1040);
   }
 
-  function closeStampModal() {
+  function closeStampModal(options) {
+    const opts = options || {};
     clearStampTimers();
 
     // 念のため背面プレイヤーが残っていれば確実に閉じる
@@ -649,6 +768,10 @@
     // モーダルを閉じたタイミングで初めてホーム封筒一覧・感性カード一覧を最新化
     renderEnvelopes();
     renderSavedCards();
+
+    if (!opts.fromPopState) {
+      popOverlayHistoryIfNeeded();
+    }
   }
 
   function openAccountModal() {
@@ -1095,6 +1218,7 @@
 
     state.isOpeningEnvelope = true;
     state.envelopeOpeningId = id;
+    pushOverlayHistory('letter');
 
     const wrapper = document.getElementById('env-' + id);
     let cx = evt && evt.clientX ? evt.clientX : window.innerWidth / 2;
@@ -1181,10 +1305,11 @@
     modal.setAttribute('aria-hidden', 'false');
   }
 
-  function closeLetterModal() {
+  function closeLetterModal(options) {
+    const opts = options || {};
     if (state.isSpinningRecord) {
       // レコード回転中に閉じた場合は裏側プレイヤーごと安全にキャンセル
-      closePlayer();
+      closePlayer(opts);
       return;
     }
     state.letterTrack = null;
@@ -1195,9 +1320,12 @@
       modal.classList.remove('open');
       modal.setAttribute('aria-hidden', 'true');
     }
+    if (!opts.fromPopState) {
+      popOverlayHistoryIfNeeded();
+    }
   }
 
-  /* ---- 2タップ目：レコード回転演出（約800ms）＋裏側 mute→playVideo → クロスフェード再生 ---- */
+  /* ---- 2タップ目：レコード回転演出（RECORD_SPIN_MS = 960ms）＋裏側 mute→playVideo → クロスフェード再生 ---- */
   function handleRecordSpinAndPlay() {
     if (state.isSpinningRecord || !state.letterTrack) return;
     const track = state.letterTrack;
@@ -1211,7 +1339,7 @@
     const letterSheet = document.getElementById('letterModalBody');
     if (letterSheet) letterSheet.classList.add('is-spinning-launch');
 
-    window.YugenSound.playRecordSpinStart();
+    window.YugenSound.playRecordSpinStart(RECORD_SPIN_MS);
     vibrateSafe([12, 18, 22]);
 
     // 2タップ目のユーザー操作イベント内で同期的に裏側プレイヤーを準備し mute() → playVideo()
@@ -1221,7 +1349,7 @@
       prewarmMuted: true
     });
 
-    // 約800msのレコード加速回転後に 0.25秒以上進んでいれば seekTo(0, true) ＋ unMute() → 前面クロスフェード
+    // RECORD_SPIN_MS（960ms）のレコード加速回転後に 0.25秒以上進んでいれば seekTo(0, true) ＋ unMute() → 前面クロスフェード
     state.recordSpinTimer = setTimeout(() => {
       state.recordSpinTimer = null;
       state.isSpinningRecord = false;
@@ -1266,7 +1394,7 @@
         state.player.muteCheckTimer = null;
         updateUnmuteFallbackBtn();
       }, 240);
-    }, 800);
+    }, RECORD_SPIN_MS);
   }
 
   /* ---- Build TOP3 Peak Chips HTML ---- */
@@ -1858,6 +1986,8 @@
       modal.classList.toggle('is-prewarming', !!opts.prewarmMuted);
       modal.classList.add('open');
     }
+    // 手紙経由なら replaceState('player')、直接プレイヤー起動なら pushState('player')
+    replaceOverlayHistory('player');
     if (!opts.prewarmMuted) {
       window.YugenVisuals.startFluid(state.theme);
     }
@@ -2239,11 +2369,15 @@
     }
   }
 
-  function closePlayer() {
+  function closePlayer(options) {
+    const opts = options || {};
     cancelEnvelopeOpening();
     endHold({ triggerBurst: false });
     state.player.isFinishingCard = false;
     hidePlayerBehindStamp();
+    if (!opts.fromPopState) {
+      popOverlayHistoryIfNeeded();
+    }
   }
 
   function finishAndSaveCard() {
@@ -2581,6 +2715,67 @@
   });
   window.addEventListener('blur', () => endHold({ triggerBurst: false }));
 
+  // 端末の「戻る」ボタン／戻るジェスチャーでアプリを閉じず安全に封筒一覧へ戻す
+  window.addEventListener('popstate', () => {
+    if (state.ignoreNextPopState) {
+      state.ignoreNextPopState = false;
+      clearTimeout(state.ignorePopStateTimer);
+      state.ignorePopStateTimer = null;
+      return;
+    }
+
+    const installModal = document.getElementById('installGuideModal');
+    if (installModal && installModal.classList.contains('open')) {
+      closeInstallGuideModal();
+      return;
+    }
+
+    const stampModal = document.getElementById('stampModal');
+    if (stampModal && stampModal.classList.contains('open')) {
+      state.pendingCloudCard = null;
+      closeStampModal({ fromPopState: true });
+      return;
+    }
+
+    const playerModal = document.getElementById('playerModal');
+    const isPlayerOpen = !!(playerModal && playerModal.classList.contains('open'));
+    if (state.isOpeningEnvelope || state.isSpinningRecord || state.letterTrack || isPlayerOpen) {
+      closePlayer({ fromPopState: true });
+      return;
+    }
+
+    const accountModal = document.getElementById('accountModal');
+    if (accountModal && accountModal.classList.contains('open')) {
+      closeAccountModal();
+      return;
+    }
+
+    const cloudModal = document.getElementById('cloudPromptModal');
+    if (cloudModal && cloudModal.classList.contains('open')) {
+      state.pendingCloudCard = null;
+      closeCloudPromptModal();
+    }
+  });
+
+  document.addEventListener('keydown', (e) => {
+    if (e.key !== 'Escape') return;
+    const installModal = document.getElementById('installGuideModal');
+    if (installModal && installModal.classList.contains('open')) {
+      closeInstallGuideModal();
+      return;
+    }
+    const accountModal = document.getElementById('accountModal');
+    if (accountModal && accountModal.classList.contains('open')) {
+      closeAccountModal();
+      return;
+    }
+    const cloudModal = document.getElementById('cloudPromptModal');
+    if (cloudModal && cloudModal.classList.contains('open')) {
+      state.pendingCloudCard = null;
+      closeCloudPromptModal();
+    }
+  });
+
   function switchTab(tabName) {
     if (state.isOpeningEnvelope || state.isSpinningRecord) {
       closePlayer();
@@ -2618,6 +2813,10 @@
     }
     if (e.target && e.target.id === 'accountModal') {
       closeAccountModal();
+      return;
+    }
+    if (e.target && e.target.id === 'installGuideModal') {
+      closeInstallGuideModal();
       return;
     }
 
@@ -2787,6 +2986,14 @@
       closeAccountModal();
       return;
     }
+    if (action === 'pwa-install') {
+      handlePwaInstallClick();
+      return;
+    }
+    if (action === 'close-install-guide') {
+      closeInstallGuideModal();
+      return;
+    }
     if (action === 'logout') {
       handleLogout();
       return;
@@ -2917,8 +3124,10 @@
     });
   }
 
+  state.pwaInstalled = isStandalonePwa();
   applyTheme();
   syncInfluenceUI();
+  updateInstallButtonVisibility();
   renderHeaderAuth();
   renderEnvelopes();
   renderSavedCards();
