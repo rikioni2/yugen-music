@@ -221,8 +221,8 @@ body.theme-futuristic .influence-btn.active { color: #06101D; }
   height: 176px;
   cursor: pointer;
   user-select: none;
-  transform-style: preserve-3d;
 }
+
 
 /* Charging Shake */
 @keyframes envShake {
