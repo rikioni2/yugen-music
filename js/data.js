@@ -10,7 +10,7 @@ window.YUGEN_DATA = {
       genre: "IDM / Ambient",
       duration: 60,
       playsLeft: 3,
-      youtubeId: "5dSTK6D4JyY3K3tk",
+      youtubeId: "lND9d2WWT8o",
       note: "深夜の静寂に溶けるピアノと繊細なグリッチビート。32秒目の転調が聴きどころです。"
     },
     {
@@ -23,7 +23,7 @@ window.YUGEN_DATA = {
       genre: "Lo-Fi / Electronic",
       duration: 60,
       playsLeft: 3,
-      youtubeId: "5dSTK6D4JyY3K3tk",
+      youtubeId: "lND9d2WWT8o",
       note: "浮遊感のあるシンセパッドと温かいアナログノイズ。朝の散歩にも似合う1曲。"
     },
     {
@@ -36,7 +36,7 @@ window.YUGEN_DATA = {
       genre: "Neo-Traditional / Glitch",
       duration: 60,
       playsLeft: 2,
-      youtubeId: "5dSTK6D4JyY3K3tk",
+      youtubeId: "lND9d2WWT8o",
       note: "箏のフレーズを高速チョップした異色トラック。普段聴かないジャンルからの一振り。"
     }
   ],
@@ -47,7 +47,7 @@ window.YUGEN_DATA = {
       title: "Rage and Grief (Acoustic Edit)",
       artist: "RiKMoT",
       genre: "Alternative / IDM",
-      youtubeId: "5dSTK6D4JyY3K3tk",
+      youtubeId: "lND9d2WWT8o",
       date: "昨日 21:14",
       totalTaps: 24,
       bins: [1, 0, 2, 1, 3, 2, 6, 4, 2, 1, 1, 1],
@@ -58,7 +58,7 @@ window.YUGEN_DATA = {
       title: "Raindrop Geometry",
       artist: "Mina Aoki",
       genre: "Ambient Piano",
-      youtubeId: "5dSTK6D4JyY3K3tk",
+      youtubeId: "lND9d2WWT8o",
       date: "2日前 21:08",
       totalTaps: 17,
       bins: [0, 1, 1, 4, 3, 1, 1, 2, 3, 1, 0, 0],
@@ -80,7 +80,7 @@ window.YUGEN_DATA = {
       id: "cr-" + (idx + 1),
       title: titles[idx],
       genre: genres[idx % genres.length],
-      youtubeUrl: "https://www.youtube.com/watch?v=5dSTK6D4JyY3K3tk",
+      youtubeUrl: "https://www.youtube.com/watch?v=lND9d2WWT8o",
       boosted: idx < 18, // 初期ブーストON: 18曲（上限20曲テスト用）
       deliveries: 42 + idx * 7,
       taps: bins.reduce((a, b) => a + b, 0) * 3,
