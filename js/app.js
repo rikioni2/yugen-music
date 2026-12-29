@@ -5,7 +5,7 @@
   const MAX_TAPS = 1000; // firestore.rules の taps.size() <= 1000 制約と完全一致
   const HOLD_THRESHOLD_MS = 250;
   const HOLD_TICK_MS = 250;
-  const RECORD_SPIN_MS = 960; // 従来の800msから20%延長（CSS・JSタイマー・音・unMuteを一元管理）
+  const RECORD_SPIN_MS = 1500; // 1.5秒（CSS・JSタイマー・回転音・unMuteを一元管理）
   const PWA_BANNER_DISMISSED_KEY = 'yugen_pwa_banner_dismissed';
   const GENRE_TAGS = (DB && DB.GENRE_TAGS) || [
     'Electronic', 'Rock', 'Lo-Fi', 'Ambient', 'Acoustic', 'Experimental', 'J-Pop', 'IDM'
@@ -705,6 +705,21 @@
     const isGuest = !state.user && DB && DB.isAvailable();
     const initialStatusText = opts.initialStatusText || '保存中…';
 
+    const projectedCount = typeof opts.projectedCount === 'number'
+      ? opts.projectedCount
+      : (getRealSavedCards().length + 1);
+    let diagHookText = '';
+    if (projectedCount <= 4) {
+      diagHookText = `🎧 耳の傾向：基本診断まで あと ${5 - projectedCount} 曲`;
+    } else if (projectedCount <= 9) {
+      diagHookText = `🎧 耳の傾向：精密分析まで あと ${10 - projectedCount} 曲`;
+    } else {
+      diagHookText = `✦ ${projectedCount}曲目の刻印を記録しました`;
+    }
+    const diagHookHtml = diagHookText
+      ? `<div class="stamp-diag-hook">${esc(diagHookText)}</div>`
+      : '';
+
     const endowmentHtml = isGuest
       ? `
         <div class="stamp-endowment-box">
@@ -750,6 +765,7 @@
         </div>
       </div>
       <div id="stampSaveStatus" class="stamp-save-status">${esc(initialStatusText)}</div>
+      ${diagHookHtml}
       ${endowmentHtml}
       <div class="overlay-actions">
         ${actionHtml}
@@ -1445,7 +1461,7 @@
     }
   }
 
-  /* ---- 2タップ目：レコード回転演出（RECORD_SPIN_MS = 960ms）＋裏側 mute→playVideo → クロスフェード再生 ---- */
+  /* ---- 2タップ目：レコード回転演出（RECORD_SPIN_MS = 1500ms）＋裏側 mute→playVideo → クロスフェード再生 ---- */
   function handleRecordSpinAndPlay() {
     if (state.isSpinningRecord || !state.letterTrack) return;
     const track = state.letterTrack;
@@ -1469,7 +1485,7 @@
       prewarmMuted: true
     });
 
-    // RECORD_SPIN_MS（960ms）のレコード加速回転後に 0.25秒以上進んでいれば seekTo(0, true) ＋ unMute() → 前面クロスフェード
+    // RECORD_SPIN_MS（1500ms）のレコード加速回転後に 0.25秒以上進んでいれば seekTo(0, true) ＋ unMute() → 前面クロスフェード
     state.recordSpinTimer = setTimeout(() => {
       state.recordSpinTimer = null;
       state.isSpinningRecord = false;
@@ -1540,7 +1556,7 @@
     `;
   }
 
-  /* ---- Phase 2 Retention Loop: Ear Diagnosis & Monthly JST Seal Calendar ---- */
+  /* ---- Phase 2 Retention Loop: Ear Diagnosis & Monthly JST 刻印の暦 ---- */
   function getJstNowParts() {
     const d = new Date(Date.now() + 9 * 3600 * 1000);
     const year = d.getUTCFullYear();
@@ -1677,8 +1693,6 @@
 
     return {
       count,
-      provisional: count < 3,
-      remainingForFull: Math.max(0, 3 - count),
       typeTitle,
       typeDesc,
       subTitles,
@@ -1687,22 +1701,52 @@
     };
   }
 
+  function buildEarAccuracyHtml(count) {
+    const pct = Math.min(100, Math.round((count / 10) * 100));
+    let text = '';
+    if (count === 0) {
+      text = '耳の傾向を正確に分析するには、最低5曲（高精度は10曲以上）の刻印が必要です。まずは今夜の1曲を刻んでみましょう。';
+    } else if (count <= 4) {
+      text = `仮診断中｜正確な分析には最低5曲が必要です（あと ${5 - count} 曲で基本診断へ）`;
+    } else if (count <= 9) {
+      text = `基本診断｜傾向が見えてきました（あと ${10 - count} 曲で精密分析に到達）`;
+    } else {
+      text = `精密分析 稼働中（${count}曲のデータから算出）`;
+    }
+
+    return `
+      <div class="ear-accuracy-box">
+        <div class="ear-accuracy-text">${esc(text)}</div>
+        <div class="ear-accuracy-track" role="progressbar" aria-valuenow="${pct}" aria-valuemin="0" aria-valuemax="100" aria-label="耳の傾向診断の分析精度">
+          <div class="ear-accuracy-fill" style="width:${pct}%"></div>
+        </div>
+        <div class="ear-accuracy-ticks">
+          <span>0曲</span>
+          <span>5曲（基本診断）</span>
+          <span>10曲（精密分析）</span>
+        </div>
+      </div>
+    `;
+  }
+
   function renderEarDiagnosisHtml(realCards) {
     const diag = computeEarDiagnosis(realCards);
+    const accuracyHtml = buildEarAccuracyHtml(diag.count);
+
     if (diag.count === 0) {
       return `
         <div class="ear-empty">
-          最初の1曲を刻むと、あなたの耳の傾向が見え始めます。<br />
-          「今日の3曲」から気になった封筒を開いてみましょう。
+          <strong>耳の傾向診断</strong>
         </div>
+        ${accuracyHtml}
       `;
     }
 
     const svgHtml = buildDensitySvg(diag.avgBins, {
       id: 'ear-avg',
-      stroke: 'var(--accent)',
-      fillTop: 'var(--primary)',
-      fillBot: 'rgba(200, 138, 59, 0.04)',
+      stroke: '#F4D57A',
+      fillTop: 'rgba(212, 175, 55, 0.82)',
+      fillBot: 'rgba(212, 175, 55, 0.05)',
       showPeak: true,
       peakLabel: '★ 反応の山'
     });
@@ -1715,17 +1759,25 @@
       ? `<div class="ear-tags-row"><span>よく反応するタグ：</span>${diag.topTags.map((t) => `<span class="ear-tag"># ${esc(t)}</span>`).join('')}</div>`
       : '';
 
+    let stageBadge = '';
+    if (diag.count <= 4) {
+      stageBadge = `<span class="ear-badge-provisional">仮診断（${diag.count}/5曲）</span>`;
+    } else if (diag.count <= 9) {
+      stageBadge = `<span class="ear-badge-provisional">基本診断（${diag.count}/10曲）</span>`;
+    } else {
+      stageBadge = `<span class="ear-sub-badge">✦ 精密分析</span>`;
+    }
+
     return `
       <div class="ear-diag-head">
         <div>
           <div class="ear-type-label">あなたの聴感プロファイル（${diag.count}曲分析）</div>
           <h4 class="ear-type-title">${esc(diag.typeTitle)}</h4>
         </div>
-        ${diag.provisional
-          ? `<span class="ear-badge-provisional">暫定診断（あと${diag.remainingForFull}曲で精度アップ）</span>`
-          : `<span class="ear-sub-badge">診断確定</span>`}
+        ${stageBadge}
       </div>
       ${subBadgesHtml}
+      ${accuracyHtml}
       <div class="ear-mini-graph">${svgHtml}</div>
       <p class="ear-desc">${esc(diag.typeDesc)}</p>
       ${tagsHtml}
@@ -1797,13 +1849,19 @@
     }
 
     return `
-      <div class="cal-head">
-        <div class="cal-nav-group">
-          <button type="button" class="cal-nav-btn" data-action="cal-prev-month" aria-label="前月">&lt;</button>
-          <span class="cal-month-label">${y}年${m}月</span>
-          <button type="button" class="cal-nav-btn" data-action="cal-next-month" aria-label="翌月" ${isCurrentMonth ? 'disabled' : ''}>&gt;</button>
+      <div class="koyomi-title-row">
+        <div class="koyomi-title-group">
+          <h4 class="koyomi-title">刻印の暦</h4>
+          <span class="koyomi-reading">きざみのこよみ</span>
         </div>
         <span class="cal-summary">今月 ${activeDays}日 開封 ／ 合計 ${monthCardsCount}枚</span>
+      </div>
+      <div class="cal-head">
+        <div class="cal-nav-group">
+          <button type="button" class="cal-nav-btn" data-action="cal-prev-month" aria-label="刻印の暦の前月へ">&lt;</button>
+          <span class="cal-month-label">${y}年${m}月</span>
+          <button type="button" class="cal-nav-btn" data-action="cal-next-month" aria-label="刻印の暦の翌月へ" ${isCurrentMonth ? 'disabled' : ''}>&gt;</button>
+        </div>
       </div>
       <div class="cal-weekdays">
         <span>日</span><span>月</span><span>火</span><span>水</span><span>木</span><span>金</span><span>土</span>
@@ -1822,11 +1880,15 @@
       : renderEarDiagnosisHtml(realCards);
 
     root.innerHTML = `
-      <div class="insights-card">
+      <div class="insights-card luxury-gold-panel" role="region" aria-label="耳の傾向と刻印の暦">
+        <span class="gold-corner tl" aria-hidden="true"></span>
+        <span class="gold-corner tr" aria-hidden="true"></span>
+        <span class="gold-corner bl" aria-hidden="true"></span>
+        <span class="gold-corner br" aria-hidden="true"></span>
         <div class="insights-bar">
           <div class="insights-tabs">
             <button type="button" class="insights-tab ${state.insightsTab === 'ear' ? 'active' : ''}" data-action="set-insights-tab" data-it="ear">🎧 耳の傾向</button>
-            <button type="button" class="insights-tab ${state.insightsTab === 'calendar' ? 'active' : ''}" data-action="set-insights-tab" data-it="calendar">🗓 封印シール帳</button>
+            <button type="button" class="insights-tab ${state.insightsTab === 'calendar' ? 'active' : ''}" data-action="set-insights-tab" data-it="calendar" title="刻印の暦（きざみのこよみ）">🗓 刻印の暦</button>
           </div>
           <button type="button" class="insights-fold-btn" data-action="toggle-insights-fold" aria-label="表示切替">
             ${state.insightsCollapsed ? '▾' : '▴'}
@@ -2899,7 +2961,8 @@
 
     openStampModal(optimisticCard, {
       slot: t.slot || '',
-      initialStatusText: '保存中…'
+      initialStatusText: '保存中…',
+      projectedCount: getRealSavedCards().length + 1
     });
 
     // 2. #stampModal が確実に描画された次フレーム以降に背面の #playerModal を非表示化（封筒チラ見え完全防止）

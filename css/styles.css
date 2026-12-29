@@ -1813,22 +1813,22 @@ body.theme-futuristic .letter-vinyl-label {
   pointer-events: none;
 }
 
-/* Record Pull-Out & Accelerated Spin Animation (synced with RECORD_SPIN_MS = 960ms) */
+/* Record Pull-Out & Accelerated Spin Animation (synced with RECORD_SPIN_MS = 1500ms) */
 .letter-sheet.is-spinning-launch .letter-vinyl-disc {
   z-index: 12;
-  animation: vinylLaunchSpin var(--record-spin-ms, 960ms) cubic-bezier(0.45, 0.05, 0.85, 0.35) forwards;
+  animation: vinylLaunchSpin var(--record-spin-ms, 1500ms) cubic-bezier(0.45, 0.05, 0.85, 0.35) forwards;
 }
 @keyframes vinylLaunchSpin {
   0% {
     transform: translateY(34px) scale(1) rotate(-18deg);
     box-shadow: 0 12px 26px rgba(0, 0, 0, 0.42);
   }
-  26% {
-    transform: translateY(-20px) scale(1.16) rotate(110deg);
+  22% {
+    transform: translateY(-20px) scale(1.16) rotate(140deg);
     box-shadow: 0 0 32px rgba(245, 198, 108, 0.65);
   }
   100% {
-    transform: translateY(-24px) scale(1.22) rotate(1080deg);
+    transform: translateY(-24px) scale(1.22) rotate(1560deg);
     box-shadow: 0 0 46px rgba(245, 198, 108, 0.88);
   }
 }
@@ -2420,16 +2420,87 @@ body.theme-futuristic .pwa-banner-cta { color: #06101D; }
 }
 body.theme-futuristic .stamp-endowment-btn { color: #06101D; }
 
-/* Insights Container (Top of Kansei Cards View) */
+/* Insights Container (Luxury Gold Frame — applied ONLY to Ear Diagnosis & 刻印の暦) */
 .insights-root {
-  margin-bottom: 14px;
+  margin-bottom: 16px;
 }
-.insights-card {
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  padding: 12px 13px;
-  box-shadow: var(--shadow);
+.insights-card.luxury-gold-panel {
+  position: relative;
+  overflow: hidden;
+  border-radius: 20px;
+  padding: 15px 15px 14px;
+  border: 2.5px solid transparent;
+  background-image:
+    linear-gradient(160deg, #161926 0%, #0F111A 52%, #1B160E 100%),
+    linear-gradient(135deg, #7b5817 0%, #d4af37 24%, #fff2b2 48%, #b8860b 74%, #6e4e12 100%);
+  background-origin: border-box;
+  background-clip: padding-box, border-box;
+  box-shadow:
+    0 14px 34px rgba(0, 0, 0, 0.36),
+    0 0 22px rgba(212, 175, 55, 0.18),
+    inset 0 1px 0 rgba(255, 242, 178, 0.25);
+  color: #F6EFE2;
+}
+/* Inner Ultra-Fine Gold Hairline Frame */
+.insights-card.luxury-gold-panel::before {
+  content: "";
+  position: absolute;
+  inset: 5px;
+  border-radius: 14px;
+  border: 1px solid rgba(212, 175, 55, 0.4);
+  pointer-events: none;
+  z-index: 1;
+}
+/* Subtle Metallic Gold Ambient Sheen */
+.insights-card.luxury-gold-panel::after {
+  content: "";
+  position: absolute;
+  inset: -30% -70%;
+  background: linear-gradient(115deg, transparent 42%, rgba(255, 242, 178, 0.08) 50%, transparent 58%);
+  transform: translateX(-60%);
+  pointer-events: none;
+  z-index: 1;
+  animation: goldFrameSheen 8.5s ease-in-out infinite;
+}
+@keyframes goldFrameSheen {
+  0%, 70% { transform: translateX(-65%); }
+  100% { transform: translateX(65%); }
+}
+
+/* Classic Corner Ornaments (4 Corners) */
+.gold-corner {
+  position: absolute;
+  width: 14px;
+  height: 14px;
+  pointer-events: none;
+  z-index: 2;
+  opacity: 0.88;
+}
+.gold-corner::before,
+.gold-corner::after {
+  content: "";
+  position: absolute;
+  background: linear-gradient(135deg, #fff2b2, #d4af37);
+}
+.gold-corner::before { width: 100%; height: 2px; }
+.gold-corner::after  { width: 2px; height: 100%; }
+.gold-corner.tl { top: 8px; left: 8px; }
+.gold-corner.tl::before { top: 0; left: 0; }
+.gold-corner.tl::after  { top: 0; left: 0; }
+.gold-corner.tr { top: 8px; right: 8px; }
+.gold-corner.tr::before { top: 0; right: 0; }
+.gold-corner.tr::after  { top: 0; right: 0; }
+.gold-corner.bl { bottom: 8px; left: 8px; }
+.gold-corner.bl::before { bottom: 0; left: 0; }
+.gold-corner.bl::after  { bottom: 0; left: 0; }
+.gold-corner.br { bottom: 8px; right: 8px; }
+.gold-corner.br::before { bottom: 0; right: 0; }
+.gold-corner.br::after  { bottom: 0; right: 0; }
+
+.insights-bar,
+.insights-body {
+  position: relative;
+  z-index: 3;
 }
 .insights-bar {
   display: flex;
@@ -2444,9 +2515,9 @@ body.theme-futuristic .stamp-endowment-btn { color: #06101D; }
 }
 .insights-tab {
   flex: 1;
-  border: 1px solid var(--border);
-  background: var(--surface-2);
-  color: var(--text-sub);
+  border: 1px solid rgba(212, 175, 55, 0.28);
+  background: rgba(255, 255, 255, 0.05);
+  color: #C8BC9E;
   font-size: 0.74rem;
   font-weight: 700;
   padding: 7px 8px;
@@ -2455,15 +2526,15 @@ body.theme-futuristic .stamp-endowment-btn { color: #06101D; }
   transition: all 0.18s ease;
 }
 .insights-tab.active {
-  background: var(--primary);
-  color: #fff;
-  border-color: transparent;
+  background: linear-gradient(135deg, #E8C76A, #B88924);
+  color: #161108 !important;
+  border-color: #FFF2B2;
+  box-shadow: 0 3px 12px rgba(212, 175, 55, 0.34);
 }
-body.theme-futuristic .insights-tab.active { color: #06101D; }
 .insights-fold-btn {
-  border: 1px solid var(--border);
-  background: var(--surface-2);
-  color: var(--text-sub);
+  border: 1px solid rgba(212, 175, 55, 0.32);
+  background: rgba(255, 255, 255, 0.06);
+  color: #F4D57A;
   width: 32px;
   height: 32px;
   border-radius: 10px;
@@ -2475,19 +2546,19 @@ body.theme-futuristic .insights-tab.active { color: #06101D; }
 .insights-body {
   margin-top: 12px;
   padding-top: 11px;
-  border-top: 1px dashed var(--border);
+  border-top: 1px dashed rgba(212, 175, 55, 0.32);
 }
 .insights-body.is-collapsed {
   display: none;
 }
 
-/* Ear Diagnosis */
+/* Ear Diagnosis inside Luxury Gold Panel */
 .ear-empty {
   text-align: center;
-  padding: 10px 6px;
+  padding: 8px 6px 6px;
   font-size: 0.76rem;
-  color: var(--text-sub);
-  line-height: 1.55;
+  color: #E2D7BE;
+  line-height: 1.6;
 }
 .ear-diag-head {
   display: flex;
@@ -2499,14 +2570,15 @@ body.theme-futuristic .insights-tab.active { color: #06101D; }
 .ear-type-label {
   font-size: 0.66rem;
   font-weight: 700;
-  color: var(--text-sub);
+  color: #C8BC9E;
 }
 .ear-type-title {
   margin: 2px 0 0;
   font-family: var(--font-serif);
-  font-size: 1.04rem;
+  font-size: 1.06rem;
   font-weight: 900;
-  color: var(--text);
+  color: #FFF4D4;
+  text-shadow: 0 1px 10px rgba(212, 175, 55, 0.28);
 }
 .ear-badge-provisional {
   flex-shrink: 0;
@@ -2514,9 +2586,9 @@ body.theme-futuristic .insights-tab.active { color: #06101D; }
   font-weight: 800;
   padding: 3px 8px;
   border-radius: 999px;
-  background: rgba(200, 138, 59, 0.16);
-  color: var(--accent);
-  border: 1px solid rgba(200, 138, 59, 0.4);
+  background: rgba(212, 175, 55, 0.16);
+  color: #F8DF8E;
+  border: 1px solid rgba(244, 213, 122, 0.45);
   white-space: nowrap;
 }
 .ear-sub-badges {
@@ -2530,16 +2602,52 @@ body.theme-futuristic .insights-tab.active { color: #06101D; }
   font-weight: 800;
   padding: 2px 8px;
   border-radius: 999px;
-  background: var(--primary-soft);
-  color: var(--primary);
-  border: 1px solid var(--border);
+  background: rgba(212, 175, 55, 0.2);
+  color: #FCE69C;
+  border: 1px solid rgba(212, 175, 55, 0.45);
 }
+.ear-accuracy-box {
+  margin: 8px 0 10px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(212, 175, 55, 0.24);
+}
+.ear-accuracy-text {
+  font-size: 0.69rem;
+  font-weight: 700;
+  color: #F4DE9B;
+  line-height: 1.45;
+  margin-bottom: 6px;
+}
+.ear-accuracy-track {
+  position: relative;
+  height: 6px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.1);
+  overflow: hidden;
+}
+.ear-accuracy-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #A97B22, #E6C15A, #FFF0B5);
+  box-shadow: 0 0 10px rgba(244, 213, 122, 0.55);
+  transition: width 0.35s ease;
+}
+.ear-accuracy-ticks {
+  display: flex;
+  justify-content: space-between;
+  font-size: 0.58rem;
+  color: #B4A88B;
+  margin-top: 4px;
+}
+
 .ear-mini-graph {
   margin: 6px 0 8px;
   padding: 7px 7px 4px;
   border-radius: 10px;
-  background: var(--surface-2);
-  border: 1px solid var(--border);
+  background: rgba(8, 10, 16, 0.62);
+  border: 1px solid rgba(212, 175, 55, 0.26);
 }
 .ear-mini-graph svg {
   width: 100%;
@@ -2549,8 +2657,8 @@ body.theme-futuristic .insights-tab.active { color: #06101D; }
 .ear-desc {
   margin: 0 0 8px;
   font-size: 0.75rem;
-  line-height: 1.5;
-  color: var(--text);
+  line-height: 1.55;
+  color: #EFE6D2;
 }
 .ear-tags-row {
   display: flex;
@@ -2558,25 +2666,51 @@ body.theme-futuristic .insights-tab.active { color: #06101D; }
   align-items: center;
   gap: 5px;
   font-size: 0.68rem;
-  color: var(--text-sub);
+  color: #C8BC9E;
 }
 .ear-tag {
   font-size: 0.66rem;
   font-weight: 700;
   padding: 2px 8px;
   border-radius: 999px;
-  background: var(--surface-2);
-  color: var(--text);
-  border: 1px solid var(--border);
+  background: rgba(212, 175, 55, 0.14);
+  color: #F7E5AE;
+  border: 1px solid rgba(212, 175, 55, 0.34);
 }
 
-/* Seal Calendar (Monthly JST, Non-Punitive) */
+/* 刻印の暦 (Monthly JST Calendar inside Luxury Gold Panel) */
+.koyomi-title-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+.koyomi-title-group {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+}
+.koyomi-title {
+  margin: 0;
+  font-family: var(--font-serif);
+  font-size: 0.92rem;
+  font-weight: 900;
+  color: #FFF4D4;
+  letter-spacing: 0.04em;
+}
+.koyomi-reading {
+  font-size: 0.62rem;
+  font-weight: 600;
+  color: #C8BC9E;
+  letter-spacing: 0.06em;
+}
 .cal-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  margin-bottom: 6px;
+  margin-bottom: 7px;
 }
 .cal-nav-group {
   display: flex;
@@ -2587,15 +2721,15 @@ body.theme-futuristic .insights-tab.active { color: #06101D; }
   width: 28px;
   height: 28px;
   border-radius: 8px;
-  border: 1px solid var(--border);
-  background: var(--surface-2);
-  color: var(--text);
+  border: 1px solid rgba(212, 175, 55, 0.34);
+  background: rgba(255, 255, 255, 0.06);
+  color: #F7E4A6;
   font-size: 0.78rem;
   font-weight: 800;
   cursor: pointer;
 }
 .cal-nav-btn:disabled {
-  opacity: 0.35;
+  opacity: 0.32;
   cursor: not-allowed;
 }
 .cal-month-label {
@@ -2603,12 +2737,14 @@ body.theme-futuristic .insights-tab.active { color: #06101D; }
   font-weight: 800;
   min-width: 78px;
   text-align: center;
+  color: #FFF4D4;
 }
 .cal-summary {
-  font-size: 0.7rem;
+  font-size: 0.68rem;
   font-weight: 700;
-  color: var(--primary);
-  background: var(--primary-soft);
+  color: #FCE69C;
+  background: rgba(212, 175, 55, 0.16);
+  border: 1px solid rgba(212, 175, 55, 0.35);
   padding: 3px 9px;
   border-radius: 999px;
   white-space: nowrap;
@@ -2621,7 +2757,7 @@ body.theme-futuristic .insights-tab.active { color: #06101D; }
   text-align: center;
   font-size: 0.62rem;
   font-weight: 700;
-  color: var(--text-sub);
+  color: #B4A88B;
 }
 .cal-grid {
   display: grid;
@@ -2632,8 +2768,8 @@ body.theme-futuristic .insights-tab.active { color: #06101D; }
   position: relative;
   aspect-ratio: 1 / 1;
   border-radius: 10px;
-  border: 1px solid transparent;
-  background: var(--surface-2);
+  border: 1px solid rgba(255, 255, 255, 0.06);
+  background: rgba(255, 255, 255, 0.04);
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -2641,29 +2777,32 @@ body.theme-futuristic .insights-tab.active { color: #06101D; }
   padding: 2px;
   font-size: 0.66rem;
   font-weight: 700;
-  color: var(--text-sub);
+  color: #9D937B;
   cursor: default;
 }
 .cal-cell.is-empty {
   background: transparent;
+  border-color: transparent;
 }
 .cal-cell.is-today {
-  border-color: var(--accent);
-  color: var(--text);
+  border-color: #F4D57A;
+  color: #FFF4D4;
+  background: rgba(212, 175, 55, 0.12);
 }
 .cal-cell.has-seal {
   cursor: pointer;
-  background: color-mix(in srgb, var(--surface-2) 70%, var(--primary-soft));
-  border-color: var(--border);
+  background: rgba(212, 175, 55, 0.14);
+  border-color: rgba(212, 175, 55, 0.38);
+  color: #F6EFE2;
 }
 .cal-cell.is-selected {
-  border-color: var(--primary);
-  box-shadow: 0 0 0 2px var(--primary-soft);
+  border-color: #FFF2B2;
+  box-shadow: 0 0 0 2px rgba(244, 213, 122, 0.36);
 }
 .cal-day-num {
   font-size: 0.58rem;
   line-height: 1;
-  opacity: 0.8;
+  opacity: 0.88;
 }
 .cal-seal {
   width: 22px;
@@ -2676,19 +2815,35 @@ body.theme-futuristic .insights-tab.active { color: #06101D; }
   font-size: 0.62rem;
   font-weight: 900;
   color: #FFF8E7;
-  background: radial-gradient(circle at 32% 30%, #EAB854, #B5751E);
-  box-shadow: 0 2px 6px rgba(181, 117, 30, 0.38);
+  background: radial-gradient(circle at 32% 30%, #F4CE71, #B5751E);
+  box-shadow: 0 2px 7px rgba(212, 175, 55, 0.45);
 }
 .cal-seal.seal-sub {
-  background: radial-gradient(circle at 32% 30%, #6DA3E8, #3865A8);
-  box-shadow: 0 2px 6px rgba(56, 101, 168, 0.38);
+  background: radial-gradient(circle at 32% 30%, #7BB2F2, #3865A8);
+  box-shadow: 0 2px 7px rgba(74, 126, 199, 0.45);
 }
 .cal-seal.seal-spice {
-  background: radial-gradient(circle at 32% 30%, #F06254, #B92B1E);
-  box-shadow: 0 2px 6px rgba(185, 43, 30, 0.42);
+  background: radial-gradient(circle at 32% 30%, #F56B5D, #B92B1E);
+  box-shadow: 0 2px 7px rgba(217, 56, 41, 0.48);
 }
 .cal-seal.seal-multi {
-  box-shadow: 0 0 0 1.5px rgba(255, 240, 198, 0.75), 0 3px 9px rgba(212, 156, 66, 0.55);
+  box-shadow: 0 0 0 1.5px rgba(255, 242, 178, 0.82), 0 3px 10px rgba(212, 175, 55, 0.6);
+}
+
+/* Stamp Modal 1-Line Diagnosis Progress Hook (outside .stamp-card) */
+.stamp-diag-hook {
+  text-align: center;
+  font-size: 0.7rem;
+  font-weight: 700;
+  color: var(--accent);
+  margin: -4px 0 10px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .insights-card.luxury-gold-panel::after {
+    animation: none !important;
+    opacity: 0 !important;
+  }
 }
 
 .cal-filter-bar {
