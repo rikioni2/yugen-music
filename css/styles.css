@@ -707,3 +707,103 @@ body.theme-futuristic .cyber-status { display: inline-block; }
   white-space: nowrap;
 }
 .toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+
+/* =========================================================
+   Step 2.5: Density Mountain Graph & Full-Area Fluid Tap
+   ========================================================= */
+.density-wrap {
+  position: relative;
+  height: 72px;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  overflow: hidden;
+}
+.density-wrap svg {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+.kizamu-zone {
+  flex: 1;
+  width: 100%;
+  min-height: 160px;
+  margin: 6px 0 12px;
+  border-radius: 22px;
+  border: 1px dashed rgba(255, 255, 255, 0.16);
+  background: radial-gradient(circle at center, rgba(245, 198, 108, 0.06), transparent 70%);
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  user-select: none;
+  touch-action: manipulation;
+  overflow: hidden;
+}
+.kizamu-hint {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  text-align: center;
+  color: rgba(255, 255, 255, 0.72);
+  font-size: 0.85rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  pointer-events: none;
+  transition: opacity 0.45s ease, transform 0.45s ease;
+}
+.kizamu-hint-ico {
+  font-size: 1.5rem;
+  color: #F5C66C;
+  text-shadow: 0 0 14px rgba(245, 198, 108, 0.75);
+}
+.kizamu-hint small {
+  font-size: 0.7rem;
+  font-weight: 500;
+  opacity: 0.75;
+}
+.kizamu-hint.hidden {
+  opacity: 0;
+  transform: scale(0.94);
+}
+
+.tap-ripple {
+  position: absolute;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  border: 2px solid rgba(245, 198, 108, 0.9);
+  box-shadow: 0 0 18px rgba(245, 198, 108, 0.65);
+  transform: translate(-50%, -50%) scale(0.4);
+  pointer-events: none;
+  animation: tapRippleAnim 0.55s ease-out forwards;
+}
+@keyframes tapRippleAnim {
+  to {
+    transform: translate(-50%, -50%) scale(4.8);
+    opacity: 0;
+  }
+}
+
+.kansei-svg-wrap {
+  margin: 10px 0 6px;
+  padding: 8px 8px 4px;
+  border-radius: 12px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+}
+.kansei-svg-wrap svg {
+  width: 100%;
+  height: 76px;
+  display: block;
+}
+.kansei-axis {
+  display: flex;
+  justify-content: space-between;
+  font-size: 0.66rem;
+  color: var(--text-sub);
+  margin-top: 2px;
+}
