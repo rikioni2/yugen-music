@@ -807,3 +807,81 @@ body.theme-futuristic .cyber-status { display: inline-block; }
   color: var(--text-sub);
   margin-top: 2px;
 }
+
+/* =========================================================
+   Step 2.6: Sharp Density, Time Ticks, Scrub Tooltip & TOP3
+   ========================================================= */
+.density-wrap {
+  height: 82px;
+  cursor: crosshair;
+  touch-action: none;
+}
+.density-wrap.pulse-hit {
+  box-shadow: 0 0 18px rgba(245, 198, 108, 0.45);
+  border-color: rgba(245, 198, 108, 0.65);
+}
+
+.scrub-tooltip {
+  position: absolute;
+  top: 4px;
+  transform: translateX(-50%);
+  background: rgba(15, 20, 30, 0.92);
+  color: #F5C66C;
+  border: 1px solid rgba(245, 198, 108, 0.55);
+  font-size: 0.68rem;
+  font-weight: 800;
+  padding: 2px 8px;
+  border-radius: 999px;
+  pointer-events: none;
+  white-space: nowrap;
+  z-index: 5;
+  display: none;
+}
+.scrub-tooltip.show {
+  display: block;
+}
+
+.time-ticks {
+  display: flex;
+  justify-content: space-between;
+  font-size: 0.64rem;
+  color: rgba(255, 255, 255, 0.62);
+  margin-top: 3px;
+  padding: 0 2px;
+}
+.kansei-svg-wrap {
+  position: relative;
+  cursor: crosshair;
+  touch-action: none;
+}
+.kansei-svg-wrap .time-ticks {
+  color: var(--text-sub);
+}
+
+.peak-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+}
+.peak-chip {
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--text);
+  font-size: 0.7rem;
+  font-weight: 700;
+  padding: 5px 9px;
+  border-radius: 999px;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  transition: transform 0.12s ease, border-color 0.2s ease;
+}
+.peak-chip:active {
+  transform: scale(0.95);
+}
+.peak-chip.rank-1 {
+  border-color: var(--accent);
+  background: var(--primary-soft);
+}
