@@ -3361,6 +3361,9 @@
     const playerModal = document.getElementById('playerModal');
     const isPlayerVisible = !!(playerModal && playerModal.classList.contains('open') && !playerModal.classList.contains('is-prewarming'));
 
+    if (playerModal) {
+      playerModal.classList.toggle('is-pixel-mode', isPixel);
+    }
     if (stageWrap) {
       stageWrap.classList.toggle('is-pixel-mode', isPixel);
     }

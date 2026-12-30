@@ -1,22 +1,30 @@
 /* =========================================================
-   有限ミュージック — テーマ連動ピクセル風景エンジン (v22)
-   低解像度 (160x72) 純粋 Canvas 2D ドット絵 + 刻み連動リアクション
-   将来 PNG / GIF アセットへ差し替えやすいテーマ別レンダラー分離設計
+   有限ミュージック — 統合ピクセル風景＆テレビ／スクリーン投影エンジン (v23)
+   正方形ドット比率・getBoundingClientRect 座標逆算・ResizeObserver 追従
+   1pxアウトライン＆接地影・1.5倍拡大アクター・YouTube領域完全非遮蔽
    ========================================================= */
 window.YugenPixelScene = (function () {
-  const W = 160;
-  const H = 72;
+  const BASE_W = 176;
   const TARGET_FPS = 18;
   const FRAME_INTERVAL_MS = 1000 / TARGET_FPS;
 
+  let W = BASE_W;
+  let H = 128;
+
+  let stageEl = null;
+  let ytEl = null;
   let canvas = null;
   let ctx = null;
+  let resizeObserver = null;
   let rafId = null;
   let running = false;
   let pausedByHidden = false;
   let currentTheme = 'calm';
   let lastFrameMs = 0;
   let tick = 0;
+
+  // 座標逆算で得た YouTube スクリーン矩形（論理ピクセル座標系）
+  let screenRect = null;
 
   // 刻みリアクション状態
   let pulseEnergy = 0;
@@ -25,50 +33,46 @@ window.YugenPixelScene = (function () {
 
   // テーマ別アクター状態
   const forestActors = {
-    rabbitX: 34,
+    rabbitX: 30,
     rabbitDir: 1,
     rabbitHop: 0,
-    squirrelX: 118,
+    squirrelX: 132,
     squirrelDir: -1,
-    birdX: 18,
-    birdY: 16,
-    fireflies: Array.from({ length: 12 }, (_, i) => ({
-      x: 12 + ((i * 29) % 136),
-      y: 22 + ((i * 17) % 34),
-      phase: i * 0.9
+    birdX: 16,
+    birdY: 14,
+    fireflies: Array.from({ length: 14 }, (_, i) => ({
+      x: 10 + ((i * 27) % 156),
+      y: 16 + ((i * 19) % 82),
+      phase: i * 0.85
     })),
     leaves: Array.from({ length: 7 }, (_, i) => ({
-      x: (i * 25 + 10) % W,
-      y: (i * 11) % 48,
-      speed: 0.25 + (i % 3) * 0.12
+      x: (i * 29 + 8) % BASE_W,
+      y: (i * 15) % 90,
+      speed: 0.3 + (i % 3) * 0.14
     }))
   };
 
   const cuteActors = {
     steam: Array.from({ length: 5 }, (_, i) => ({
-      x: 103 + (i % 2),
-      y: 41 - i * 3,
-      age: i * 0.2
-    })),
-    catTailPhase: 0,
-    girlBob: 0
+      y: i * 4
+    }))
   };
 
   const cyberActors = {
     cars: [
-      { x: 10, y: 20, speed: 1.5, color: '#22D3EE', dir: 1 },
-      { x: 132, y: 28, speed: 1.15, color: '#E879F9', dir: -1 },
-      { x: 64, y: 15, speed: 2.0, color: '#FACC15', dir: 1 }
+      { x: 10, y: 12, speed: 1.55, color: '#22D3EE', dir: 1 },
+      { x: 140, y: 24, speed: 1.25, color: '#E879F9', dir: -1 },
+      { x: 74, y: 8, speed: 2.0, color: '#FACC15', dir: 1 }
     ],
     walkers: [
-      { x: 26, dir: 1, speed: 0.28, isBot: false },
-      { x: 98, dir: -1, speed: 0.22, isBot: false },
-      { x: 64, dir: 1, speed: 0.34, isBot: true }
+      { x: 24, dir: 1, speed: 0.34, isBot: false, coat: '#38BDF8' },
+      { x: 132, dir: -1, speed: 0.28, isBot: false, coat: '#F472B6' },
+      { x: 82, dir: 1, speed: 0.40, isBot: true, coat: '#22D3EE' }
     ],
-    sparks: Array.from({ length: 10 }, (_, i) => ({
-      x: 10 + i * 15,
-      y: 40 + (i % 4) * 7,
-      phase: i * 0.7
+    sparks: Array.from({ length: 12 }, (_, i) => ({
+      x: 10 + i * 14,
+      y: 28 + (i % 4) * 16,
+      phase: i * 0.65
     }))
   };
 
@@ -85,35 +89,125 @@ window.YugenPixelScene = (function () {
     c.fillRect(Math.floor(x), Math.floor(y), Math.floor(w), Math.floor(h));
   }
 
+  // 1pxアウトライン込みのスプライト描画（左右反転対応）
+  function drawSprite(c, ox, oy, rows, palette, flipX) {
+    const x0 = Math.floor(ox);
+    const y0 = Math.floor(oy);
+    for (let r = 0; r < rows.length; r++) {
+      const row = rows[r];
+      const len = row.length;
+      for (let col = 0; col < len; col++) {
+        const ch = row[col];
+        if (ch === '.' || ch === ' ') continue;
+        const color = palette[ch];
+        if (!color) continue;
+        const dx = flipX ? (len - 1 - col) : col;
+        c.fillStyle = color;
+        c.fillRect(x0 + dx, y0 + r, 1, 1);
+      }
+    }
+  }
+
+  function drawShadow(c, cx, cy, rw) {
+    c.save();
+    c.globalAlpha = 0.38;
+    px(c, cx - rw, cy, rw * 2, 2, '#07090F');
+    px(c, cx - rw + 2, cy - 1, rw * 2 - 4, 1, '#07090F');
+    c.restore();
+  }
+
+  // ステージ実寸＆YouTube枠の座標逆算（正方形ドット維持＋1pxズレなし）
+  function syncGeometry() {
+    stageEl = document.getElementById('mediaStageWrap');
+    ytEl = document.getElementById('ytPlayerHost');
+    canvas = document.getElementById('pixelSceneCanvas');
+    if (!stageEl || !canvas) return;
+
+    const stageRect = stageEl.getBoundingClientRect();
+    if (stageRect.width < 10 || stageRect.height < 10) return;
+
+    const nextW = BASE_W;
+    const nextH = Math.max(96, Math.min(180, Math.round(nextW * (stageRect.height / stageRect.width))));
+
+    if (W !== nextW || H !== nextH || canvas.width !== nextW || canvas.height !== nextH) {
+      W = nextW;
+      H = nextH;
+      canvas.width = W;
+      canvas.height = H;
+      ctx = canvas.getContext('2d');
+    }
+
+    // YouTube iframe が表示されているときだけ実座標から論理矩形を逆算
+    if (ytEl && ytEl.classList.contains('active')) {
+      const ytRect = ytEl.getBoundingClientRect();
+      if (ytRect.width >= 40 && ytRect.height >= 24) {
+        const sx = Math.round(((ytRect.left - stageRect.left) / stageRect.width) * W);
+        const sy = Math.round(((ytRect.top - stageRect.top) / stageRect.height) * H);
+        const sw = Math.round((ytRect.width / stageRect.width) * W);
+        const sh = Math.round((ytRect.height / stageRect.height) * H);
+        screenRect = { sx, sy, sw, sh };
+        return;
+      }
+    }
+
+    // デモ音源などYouTube非表示時は中央やや上に仮想スクリーン矩形を確保
+    const fallbackSw = Math.round(W * 0.56);
+    const fallbackSh = Math.round(fallbackSw * 9 / 16);
+    screenRect = {
+      sx: Math.round((W - fallbackSw) / 2),
+      sy: 14,
+      sw: fallbackSw,
+      sh: fallbackSh,
+      isVirtual: true
+    };
+  }
+
+  function isInsideScreen(x, y, pad) {
+    if (!screenRect || screenRect.isVirtual) return false;
+    const p = pad || 0;
+    return x >= screenRect.sx - p
+      && x <= screenRect.sx + screenRect.sw + p
+      && y >= screenRect.sy - p
+      && y <= screenRect.sy + screenRect.sh + p;
+  }
+
   function spawnParticles(theme, type) {
-    const count = type === 'burst' ? 14 : (type === 'hold' ? 3 : 7);
+    const count = type === 'burst' ? 16 : (type === 'hold' ? 4 : 8);
     const paletteMap = {
-      calm: ['#FCE588', '#A7F3A0', '#FFD166', '#FFF8C4'],
-      cute: ['#FF7EB6', '#FFD166', '#FF9EC8', '#FFF2B2'],
+      calm: ['#FFF3A1', '#A7F3A0', '#FFD166', '#FFFFFF'],
+      cute: ['#FF6BAE', '#FFD166', '#FFF3A1', '#FFFFFF'],
       futuristic: ['#22D3EE', '#E879F9', '#7DD3FC', '#FDE047'],
-      night: ['#FCE588', '#93C5FD', '#E2E8F0']
+      night: ['#FCE588', '#93C5FD', '#FFFFFF']
     };
     const colors = paletteMap[theme] || paletteMap.calm;
 
+    const floorY = H - 22;
     for (let i = 0; i < count; i++) {
-      const originX = theme === 'cute'
-        ? 78 + (Math.random() - 0.5) * 34
-        : (theme === 'calm' ? 78 + (Math.random() - 0.5) * 44 : 20 + Math.random() * 120);
-      const originY = theme === 'futuristic' ? 30 + Math.random() * 28 : 48 + (Math.random() - 0.5) * 12;
+      let ox = 16 + Math.random() * (W - 32);
+      let oy = floorY - Math.random() * 14;
+      if (theme === 'cute' && screenRect) {
+        // 机・女の子の周辺（テレビ右側や下部）から音符・光を弾ませる
+        const rightRoomX = screenRect.sx + screenRect.sw + 14;
+        ox = rightRoomX < W - 12 ? rightRoomX + (Math.random() - 0.5) * 24 : 20 + Math.random() * (W - 40);
+        oy = floorY - 10 - Math.random() * 16;
+      } else if (theme === 'calm') {
+        ox = W * 0.5 + (Math.random() - 0.5) * 90;
+        oy = floorY - Math.random() * 10;
+      }
 
       particles.push({
-        x: originX,
-        y: originY,
-        vx: (Math.random() - 0.5) * (type === 'burst' ? 1.8 : 0.9),
-        vy: -(0.45 + Math.random() * (type === 'burst' ? 1.3 : 0.7)),
+        x: ox,
+        y: oy,
+        vx: (Math.random() - 0.5) * (type === 'burst' ? 1.9 : 1.0),
+        vy: -(0.55 + Math.random() * (type === 'burst' ? 1.45 : 0.8)),
         life: 1,
-        decay: 0.035 + Math.random() * 0.025,
+        decay: 0.032 + Math.random() * 0.022,
         color: colors[i % colors.length],
-        kind: theme === 'cute' && i % 2 === 0 ? 'note' : 'dot'
+        kind: theme === 'cute' && i % 2 === 0 ? 'note' : 'spark'
       });
     }
-    if (particles.length > 48) {
-      particles = particles.slice(particles.length - 48);
+    if (particles.length > 54) {
+      particles = particles.slice(particles.length - 54);
     }
   }
 
@@ -127,400 +221,672 @@ window.YugenPixelScene = (function () {
         particles.splice(i, 1);
         continue;
       }
-      c.globalAlpha = Math.max(0.15, Math.min(1, p.life));
+      // YouTube画面領域の内側には絶対に被せない
+      if (isInsideScreen(p.x, p.y, 1)) continue;
+
+      c.globalAlpha = Math.max(0.25, Math.min(1, p.life));
       if (p.kind === 'note') {
-        // 小さなドット音符 ♪
-        px(c, p.x, p.y, 2, 2, p.color);
-        px(c, p.x + 1, p.y - 3, 1, 4, p.color);
-        px(c, p.x + 2, p.y - 3, 2, 1, p.color);
+        // 1px黒輪郭付きのクッキリ音符 ♪
+        px(c, p.x - 1, p.y - 1, 5, 4, '#2A1424');
+        px(c, p.x + 1, p.y - 5, 4, 6, '#2A1424');
+        px(c, p.x, p.y, 3, 2, p.color);
+        px(c, p.x + 2, p.y - 4, 1, 5, p.color);
+        px(c, p.x + 2, p.y - 4, 3, 1, p.color);
       } else {
-        px(c, p.x, p.y, p.life > 0.55 ? 2 : 1, p.life > 0.55 ? 2 : 1, p.color);
+        // 1px暗輪郭付きの光粒／蛍
+        const sz = p.life > 0.45 ? 2 : 1;
+        px(c, p.x - 1, p.y - 1, sz + 2, sz + 2, 'rgba(8,10,16,0.65)');
+        px(c, p.x, p.y, sz, sz, p.color);
       }
     }
     c.globalAlpha = 1;
   }
 
   /* =========================================================
-     1. 🌿 森と木 (calm)：木漏れ日・揺れる木々・焚き火＆ランタン・動物・蛍
+     高視認性 1px アウトライン付きドットスプライト定義（従来比 約1.5倍）
+     ========================================================= */
+  const SPRITE_RABBIT = [
+    '....KK..KK..',
+    '...KWWKKWWK.',
+    '...KWPKKWPK.',
+    '...KWWKKWWK.',
+    '..KWWWWWWK..',
+    '.KWWKWWWWWK.',
+    'KWWWWWWWWWWK',
+    'KWWWWWWWWWWK',
+    '.KWWWWWWWWK.',
+    '..KKK..KKK..'
+  ];
+  const PAL_RABBIT = { K: '#111914', W: '#FFFDF6', P: '#F9A8D4' };
+
+  const SPRITE_SQUIRREL = [
+    '..KKK.......',
+    '.KOOOK..KKK.',
+    'KOOOOOKKOOOK',
+    'KOOBOOKOKWOK',
+    '.KOOOKOOOOOK',
+    '..KOOOOOOOK.',
+    '..KOOCCCCOK.',
+    '...KOOOOOK..',
+    '...KK..KK...'
+  ];
+  const PAL_SQUIRREL = { K: '#14100C', O: '#F59E42', B: '#C2591D', C: '#FDE6B8', W: '#FFFDF6' };
+
+  const SPRITE_OWL_OPEN = [
+    '..KK..KK..',
+    '.KBBKKBBK.',
+    'KBBBBBBBBK',
+    'KBYYKBYYBK',
+    'KBBBOOBBBK',
+    'KBCCCCCCBK',
+    'KBCCCCCCBK',
+    '.KBBBBBBK.',
+    '..K.KK.K..'
+  ];
+  const SPRITE_OWL_BLINK = [
+    '..KK..KK..',
+    '.KBBKKBBK.',
+    'KBBBBBBBBK',
+    'KBBBBBBBBK',
+    'KBBBOOBBBK',
+    'KBCCCCCCBK',
+    'KBCCCCCCBK',
+    '.KBBBBBBK.',
+    '..K.KK.K..'
+  ];
+  const PAL_OWL = { K: '#111412', B: '#8C6244', C: '#EBD9BE', Y: '#FFE866', O: '#F59E0B' };
+
+  const SPRITE_BIRD_UP = [
+    '...KKK...',
+    '..KSSSK..',
+    '.KSSSSSK.',
+    'KSSWSSSYK',
+    '.KSSSSKK.',
+    '..KKKK...'
+  ];
+  const SPRITE_BIRD_DOWN = [
+    '.........',
+    '.KKKKK...',
+    'KSSWSSSYK',
+    '.KSSSSSK.',
+    '..KSSSK..',
+    '...KKK...'
+  ];
+  const PAL_BIRD = { K: '#0D1724', S: '#7DD3FC', W: '#FFFFFF', Y: '#FACC15' };
+
+  // 可愛らしいお部屋の女の子（机に向かって音楽に揺れる・高コントラスト1px輪郭）
+  const SPRITE_GIRL = [
+    '....KKKKKKK....',
+    '...KHHHHHHHK...',
+    '..KHHRRRHHHHK..',
+    '..KHHHHHHHHHK..',
+    '.KHHSSSSSSSHHK.',
+    '.KHHSKSSSKSHHK.',
+    '.KHHPSSSSSPHHK.',
+    '.KHHSSSSSSSHHK.',
+    '..KHKKKKKKKHK..',
+    '..KPPPPPPPPPK..',
+    '.KPPWPPPPPWPPK.',
+    '.KPPPPPPPPPPPK.',
+    '.KPSSPPPPPPSSK.',
+    '..KKKKKKKKKKK..'
+  ];
+  const PAL_GIRL = {
+    K: '#24121D',
+    H: '#4E2A3B',
+    R: '#FACC15',
+    S: '#FFE4D6',
+    P: '#FF6BA8',
+    W: '#FFF5F9'
+  };
+
+  // 可愛らしいお部屋の猫（1px黒輪郭・しっぽ独立アニメ）
+  const SPRITE_CAT_OPEN = [
+    '.......KK..KK.',
+    '......KCCKKCCK',
+    '......KCPKKPCK',
+    '.KKKKKKCCCCCCK',
+    'KCCCCCCCKCCKCK',
+    'KCCCCCCCCCCCCK',
+    'KCCWWCCCCCCWCK',
+    'KCCCCCCCCCCCCK',
+    '.KCCCKKKKCCCK.',
+    '..KKK....KKK..'
+  ];
+  const SPRITE_CAT_BLINK = [
+    '.......KK..KK.',
+    '......KCCKKCCK',
+    '......KCPKKPCK',
+    '.KKKKKKCCCCCCK',
+    'KCCCCCCCCCCCCK',
+    'KCCCCCCCCCCCCK',
+    'KCCWWCCCCCCWCK',
+    'KCCCCCCCCCCCCK',
+    '.KCCCKKKKCCCK.',
+    '..KKK....KKK..'
+  ];
+  const PAL_CAT = { K: '#241510', C: '#FFB966', P: '#FFA0B8', W: '#FFF5E1' };
+
+  // 近未来の浮遊ロボット（1px濃紺輪郭＋発光シアンバイザー）
+  const SPRITE_ROBOT = [
+    '....KK....',
+    '....KM....',
+    '..KKKKKK..',
+    '.KWWWWWWK.',
+    'KWKKKKKKWK',
+    'KWKCCCCKWK',
+    'KWKKKKKKWK',
+    '.KWWWWWWK.',
+    '..KWWWWK..',
+    '...KCCK...'
+  ];
+  const PAL_ROBOT = { K: '#081020', W: '#F1F5F9', C: '#22D3EE', M: '#E879F9' };
+
+  // 近未来の歩く人（1px濃紺輪郭＋明るいネオンコート）
+  const SPRITE_WALKER_A = [
+    '..KKKK..',
+    '.KSSSSK.',
+    '..KKKK..',
+    '.KCCCCK.',
+    'KCCWWCCK',
+    'KCCCCCCK',
+    '.KCCCCK.',
+    '.KK..KK.',
+    'KK....KK'
+  ];
+  const SPRITE_WALKER_B = [
+    '..KKKK..',
+    '.KSSSSK.',
+    '..KKKK..',
+    '.KCCCCK.',
+    'KCCWWCCK',
+    'KCCCCCCK',
+    '.KCCCCK.',
+    '..KKKK..',
+    '..K..K..'
+  ];
+
+  /* =========================================================
+     1. 🌿 森と木 (calm)：丸太＆ツルの野外映画スクリーン＋焚き火＋大きく跳ねる動物
      ========================================================= */
   function renderForestScene(c, t, reduced) {
-    // 夕暮れ〜深い森のグラデーション空
-    px(c, 0, 0, W, 16, '#13241E');
-    px(c, 0, 16, W, 16, '#1A342A');
-    px(c, 0, 32, W, 20, '#224536');
-    px(c, 0, 52, W, 20, '#1B3624');
+    const floorY = H - 28;
+    // 落ち着いた深森の夕夜空（主役の白ウサギ・蛍・焚き火が映える低彩度トーン）
+    px(c, 0, 0, W, Math.floor(floorY * 0.4), '#0C1713');
+    px(c, 0, Math.floor(floorY * 0.4), W, Math.floor(floorY * 0.6), '#13241D');
 
-    // 三日月と星
-    px(c, 134, 8, 5, 5, '#FFF2B2');
-    px(c, 136, 8, 4, 4, '#13241E');
-    [[16, 7], [44, 11], [86, 6], [112, 10], [150, 14]].forEach(([sx, sy], idx) => {
-      const blink = reduced ? 1 : (Math.sin(t * 0.14 + idx) > -0.3 ? 1 : 0.35);
-      c.globalAlpha = blink;
+    // 三日月と控えめな星
+    px(c, W - 20, 7, 6, 6, '#FFF2B2');
+    px(c, W - 18, 7, 5, 5, '#0C1713');
+    [[14, 8], [38, 12], [92, 6], [134, 9], [164, 15]].forEach(([sx, sy], idx) => {
+      if (isInsideScreen(sx, sy, 2)) return;
+      c.globalAlpha = reduced ? 0.8 : (Math.sin(t * 0.14 + idx) > -0.2 ? 0.95 : 0.35);
       px(c, sx, sy, 1, 1, '#FFF7CC');
     });
     c.globalAlpha = 1;
 
-    // 柔らかな木漏れ日（斜め光帯）
-    c.globalAlpha = 0.08 + pulseEnergy * 0.08;
-    for (let i = 0; i < 4; i++) {
-      const bx = 26 + i * 32;
-      for (let row = 0; row < 54; row += 3) {
-        px(c, bx + row * 0.35, row, 10, 3, '#FCE588');
-      }
-    }
-    c.globalAlpha = 1;
-
-    // 遠景の針葉樹シルエット
-    const swayFar = reduced ? 0 : Math.round(Math.sin(t * 0.05));
-    [6, 24, 46, 70, 96, 122, 144].forEach((tx, idx) => {
-      const h = 24 + (idx % 3) * 6;
-      const topY = 54 - h;
-      px(c, tx + 4, 46, 2, 10, '#122219');
-      px(c, tx + 2 + swayFar, topY + 6, 6, h - 10, '#162D22');
-      px(c, tx + 3 + swayFar, topY + 2, 4, 6, '#1B3829');
-      px(c, tx + 4 + swayFar, topY, 2, 3, '#234734');
+    // 遠景の木々シルエット（暗く抑えて背景に徹する）
+    const sway = reduced ? 0 : Math.round(Math.sin(t * 0.05));
+    [4, 20, 36, 134, 150, 164].forEach((tx, idx) => {
+      const th = 36 + (idx % 3) * 8;
+      const ty = floorY - th;
+      px(c, tx + 4, floorY - 12, 3, 14, '#0D1A14');
+      px(c, tx + 1 + sway, ty + 10, 9, th - 16, '#10221A');
+      px(c, tx + 2 + sway, ty + 4, 7, 8, '#142A20');
+      px(c, tx + 4 + sway, ty, 3, 5, '#193528');
     });
 
-    // 手前の大きな木（左・右）＋枝のフクロウ
-    const swayNear = reduced ? 0 : Math.round(Math.sin(t * 0.08));
-    // 左の大木
-    px(c, 8, 20, 6, 36, '#3B2A1E');
-    px(c, 13, 28, 12, 2, '#3B2A1E'); // 枝
-    px(c, 0 + swayNear, 8, 24, 16, '#1F4B35');
-    px(c, 4 + swayNear, 4, 18, 10, '#2B6144');
-    // 枝の上のフクロウ（まばたき）
-    px(c, 18, 23, 5, 5, '#7A5C44');
-    px(c, 19, 25, 3, 2, '#D8C3A5');
-    const owlBlink = !reduced && (t % 70 < 4);
-    px(c, 19, 24, 1, 1, owlBlink ? '#7A5C44' : '#FFE066');
-    px(c, 21, 24, 1, 1, owlBlink ? '#7A5C44' : '#FFE066');
-
-    // 右の大木＋吊るされたランタン
-    px(c, 144, 18, 7, 38, '#3B2A1E');
-    px(c, 133, 30, 12, 2, '#3B2A1E');
-    px(c, 134 + swayNear, 6, 26, 17, '#1F4B35');
-    px(c, 138 + swayNear, 3, 20, 10, '#2B6144');
-    // 小さなランタン
-    px(c, 136, 32, 1, 4, '#8A7968');
-    px(c, 135, 36, 3, 4, '#F5B841');
-    px(c, 136, 37, 1, 2, '#FFF8D6');
-
-    // 苔むした地面と小花
-    px(c, 0, 54, W, 18, '#20422B');
-    px(c, 0, 54, W, 2, '#2F5E3B');
-    [[20, 59, '#FDE68A'], [52, 62, '#FCA5A5'], [104, 60, '#FDE68A'], [130, 63, '#BBF7D0']].forEach(([fx, fy, fc]) => {
+    // 苔の地面
+    px(c, 0, floorY, W, H - floorY, '#183321');
+    px(c, 0, floorY, W, 2, '#254B31');
+    // さりげない草花
+    [[14, floorY + 18, '#FDE68A'], [54, floorY + 21, '#FCA5A5'], [122, floorY + 19, '#FDE68A'], [156, floorY + 16, '#BBF7D0']].forEach(([fx, fy, fc]) => {
       px(c, fx, fy, 2, 1, fc);
     });
 
-    // 中央の温かな焚き火（刻み連動で炎が大きく揺らぐ）
-    const fireBoost = Math.round(pulseEnergy * 3 + holdGlow * 2);
-    const flicker = reduced ? 0 : (t % 6 < 3 ? 0 : 1);
-    c.globalAlpha = 0.22 + pulseEnergy * 0.18;
-    px(c, 71 - fireBoost, 49 - fireBoost, 18 + fireBoost * 2, 12 + fireBoost, '#F59E0B');
-    c.globalAlpha = 1;
-    px(c, 75, 57, 10, 2, '#5C3A21');
-    px(c, 76, 56, 8, 2, '#7C4D2B');
-    px(c, 77, 52 - flicker - fireBoost, 6, 5 + flicker + fireBoost, '#EA580C');
-    px(c, 78, 50 - fireBoost, 4, 5 + fireBoost, '#FBBF24');
-    px(c, 79, 53, 2, 3, '#FEF3C7');
+    // ★ 座標逆算：丸太とツル・葉っぱの野外映画スクリーン筐体（YouTube外周のみ描画）
+    if (screenRect) {
+      const { sx, sy, sw, sh } = screenRect;
+      // 左右の丸太支柱（地面までしっかり届く）
+      const postL = sx - 5;
+      const postR = sx + sw + 1;
+      px(c, postL - 1, sy - 6, 6, floorY - (sy - 6) + 4, '#18100A');
+      px(c, postL, sy - 5, 4, floorY - (sy - 5) + 3, '#6B4426');
+      px(c, postL + 1, sy - 5, 1, floorY - (sy - 5) + 3, '#8A5B36');
 
-    // 動物1：跳ねる白いウサギ
+      px(c, postR - 1, sy - 6, 6, floorY - (sy - 6) + 4, '#18100A');
+      px(c, postR, sy - 5, 4, floorY - (sy - 5) + 3, '#6B4426');
+      px(c, postR + 1, sy - 5, 1, floorY - (sy - 5) + 3, '#8A5B36');
+
+      // 上下の丸太ビーム
+      px(c, sx - 7, sy - 5, sw + 14, 5, '#18100A');
+      px(c, sx - 6, sy - 4, sw + 12, 3, '#7C4F2C');
+      px(c, sx - 6, sy - 4, sw + 12, 1, '#9E6A3E');
+
+      px(c, sx - 7, sy + sh, sw + 14, 5, '#18100A');
+      px(c, sx - 6, sy + sh + 1, sw + 12, 3, '#6B4426');
+
+      // 四隅の縄結び目＋絡まるツルの葉
+      [[sx - 4, sy - 4], [sx + sw + 1, sy - 4], [sx - 4, sy + sh + 1], [sx + sw + 1, sy + sh + 1]].forEach(([kx, ky]) => {
+        px(c, kx, ky, 3, 3, '#C4A478');
+      });
+      [[sx + 10, sy - 5], [sx + 16, sy - 4], [sx + sw - 18, sy - 5], [postL - 1, sy + 16], [postR + 2, sy + 24]].forEach(([vx, vy]) => {
+        px(c, vx, vy, 3, 2, '#34D399');
+        px(c, vx + 1, vy + 1, 2, 1, '#10B981');
+      });
+
+      // 上部左右の吊るしランタン（刻みで温かく輝く）
+      const lanGlow = 0.25 + pulseEnergy * 0.45 + holdGlow * 0.25;
+      [sx - 10, sx + sw + 7].forEach((lx) => {
+        const ly = sy + 2;
+        px(c, lx + 1, sy - 4, 1, 6, '#3B281A');
+        c.globalAlpha = Math.min(0.85, lanGlow);
+        px(c, lx - 3, ly - 1, 9, 9, '#FBBF24');
+        c.globalAlpha = 1;
+        px(c, lx - 1, ly, 5, 6, '#1A120A');
+        px(c, lx, ly + 1, 3, 4, '#F59E0B');
+        px(c, lx + 1, ly + 2, 1, 2, '#FFFBEB');
+      });
+
+      // 支柱の付け根に可愛いキノコ（1px輪郭）
+      [[postL - 3, floorY - 3], [postR + 3, floorY - 2]].forEach(([mx, my]) => {
+        px(c, mx, my, 5, 3, '#18100A');
+        px(c, mx + 1, my, 3, 2, '#EF4444');
+        px(c, mx + 2, my, 1, 1, '#FFFDF6');
+        px(c, mx + 2, my + 2, 1, 2, '#FDE6C4');
+      });
+
+      // 上部丸太にとまるフクロウ（大きく1px輪郭・まばたき）
+      const owlBlink = !reduced && (t % 72 < 4);
+      drawSprite(c, sx + 4, sy - 13, owlBlink ? SPRITE_OWL_BLINK : SPRITE_OWL_OPEN, PAL_OWL, false);
+
+      // 仮想スクリーン時（デモ音源モード）は内側を星空フィルム風に描画
+      if (screenRect.isVirtual) {
+        px(c, sx, sy, sw, sh, '#101C18');
+        px(c, sx + 4, sy + 4, sw - 8, sh - 8, '#162922');
+      }
+    }
+
+    // 中央手前の焚き火（大きく明るい炎＋刻み連動）
+    const fireX = Math.floor(W / 2);
+    const fireY = H - 14;
+    const fireBoost = Math.round(pulseEnergy * 4 + holdGlow * 2);
+    const flicker = reduced ? 0 : (t % 6 < 3 ? 0 : 1);
+    c.globalAlpha = 0.25 + pulseEnergy * 0.22;
+    px(c, fireX - 12 - fireBoost, fireY - 8 - fireBoost, 24 + fireBoost * 2, 14 + fireBoost, '#F59E0B');
+    c.globalAlpha = 1;
+    drawShadow(c, fireX, fireY + 3, 9);
+    px(c, fireX - 7, fireY, 14, 3, '#29170C');
+    px(c, fireX - 6, fireY + 1, 12, 2, '#7C4D2B');
+    px(c, fireX - 5, fireY - 6 - flicker - fireBoost, 10, 7 + flicker + fireBoost, '#EA580C');
+    px(c, fireX - 3, fireY - 8 - fireBoost, 6, 8 + fireBoost, '#FBBF24');
+    px(c, fireX - 1, fireY - 4, 2, 4, '#FFFBEB');
+
+    // 主役1：跳ねる白いウサギ（1px輪郭＋接地影・左〜中央手前）
     if (!reduced) {
-      forestActors.rabbitX += forestActors.rabbitDir * 0.28;
-      if (forestActors.rabbitX > 62) forestActors.rabbitDir = -1;
-      if (forestActors.rabbitX < 26) forestActors.rabbitDir = 1;
-      forestActors.rabbitHop = Math.abs(Math.sin(t * 0.28)) * (2.2 + pulseEnergy * 3.5);
+      forestActors.rabbitX += forestActors.rabbitDir * 0.42;
+      if (forestActors.rabbitX > fireX - 24) forestActors.rabbitDir = -1;
+      if (forestActors.rabbitX < 14) forestActors.rabbitDir = 1;
+      forestActors.rabbitHop = Math.abs(Math.sin(t * 0.30)) * (3.2 + pulseEnergy * 4.5);
     }
     const rx = Math.floor(forestActors.rabbitX);
-    const ry = Math.floor(53 - forestActors.rabbitHop);
-    px(c, rx, ry, 5, 3, '#F8F4EA');
-    px(c, rx + (forestActors.rabbitDir > 0 ? 3 : 0), ry - 2, 2, 2, '#F8F4EA');
-    px(c, rx + (forestActors.rabbitDir > 0 ? 4 : 0), ry - 4, 1, 2, '#F8F4EA'); // 耳
-    px(c, rx + (forestActors.rabbitDir > 0 ? 4 : 1), ry - 1, 1, 1, '#261C15'); // 目
+    const rBaseY = H - 11;
+    drawShadow(c, rx + 6, rBaseY, 5);
+    drawSprite(c, rx, rBaseY - 10 - forestActors.rabbitHop, SPRITE_RABBIT, PAL_RABBIT, forestActors.rabbitDir < 0);
 
-    // 動物2：歩くリス（右側）
+    // 主役2：歩くリス（1px輪郭＋接地影・右側手前）
     if (!reduced) {
-      forestActors.squirrelX += forestActors.squirrelDir * 0.22;
-      if (forestActors.squirrelX > 130) forestActors.squirrelDir = -1;
-      if (forestActors.squirrelX < 96) forestActors.squirrelDir = 1;
+      forestActors.squirrelX += forestActors.squirrelDir * 0.34;
+      if (forestActors.squirrelX > W - 24) forestActors.squirrelDir = -1;
+      if (forestActors.squirrelX < fireX + 16) forestActors.squirrelDir = 1;
     }
-    const sx = Math.floor(forestActors.squirrelX);
-    const sy = Math.floor(54 - (pulseEnergy > 0.3 ? 2 : 0));
-    px(c, sx, sy, 4, 3, '#C26A33');
-    px(c, sx + (forestActors.squirrelDir > 0 ? -2 : 4), sy - 2, 2, 4, '#A85224'); // しっぽ
-    px(c, sx + (forestActors.squirrelDir > 0 ? 3 : 0), sy, 1, 1, '#1E1510');
+    const sqx = Math.floor(forestActors.squirrelX);
+    const sqHop = pulseEnergy > 0.25 ? Math.round(pulseEnergy * 4) : 0;
+    drawShadow(c, sqx + 6, H - 11, 5);
+    drawSprite(c, sqx, H - 20 - sqHop, SPRITE_SQUIRREL, PAL_SQUIRREL, forestActors.squirrelDir < 0);
 
-    // 動物3：空を飛ぶ小鳥
+    // 主役3：空を飛ぶ青い小鳥（YouTube画面より上を飛ぶ）
     if (!reduced) {
-      forestActors.birdX = (forestActors.birdX + 0.55) % (W + 16);
-      forestActors.birdY = 16 + Math.sin(t * 0.16) * 3 - pulseEnergy * 3;
+      forestActors.birdX = (forestActors.birdX + 0.65) % (W + 20);
+      forestActors.birdY = 6 + Math.sin(t * 0.18) * 2.5 - pulseEnergy * 2;
     }
-    const bx = Math.floor(forestActors.birdX) - 8;
-    const by = Math.floor(forestActors.birdY);
-    const wingUp = !reduced && (t % 8 < 4);
-    px(c, bx, by, 4, 2, '#93C5FD');
-    px(c, bx + 1, wingUp ? by - 2 : by + 1, 2, 2, '#DBEAFE');
-    px(c, bx + 4, by, 1, 1, '#FBBF24');
+    const bx = Math.floor(forestActors.birdX) - 10;
+    const by = Math.max(1, Math.floor(forestActors.birdY));
+    if (!isInsideScreen(bx + 4, by + 3, 2)) {
+      const wingUp = !reduced && (t % 8 < 4);
+      drawSprite(c, bx, by, wingUp ? SPRITE_BIRD_UP : SPRITE_BIRD_DOWN, PAL_BIRD, false);
+    }
 
-    // 舞う葉っぱ＆蛍
+    // 舞う葉っぱ＆光る蛍（YouTube画面内は避けて描画）
     forestActors.leaves.forEach((lf) => {
       if (!reduced) {
         lf.y += lf.speed;
-        lf.x += Math.sin(t * 0.1 + lf.y * 0.2) * 0.35;
-        if (lf.y > 54) { lf.y = 6; lf.x = (lf.x + 37) % W; }
+        lf.x += Math.sin(t * 0.1 + lf.y * 0.15) * 0.4;
+        if (lf.y > H - 12) { lf.y = 4; lf.x = (lf.x + 41) % W; }
       }
-      px(c, lf.x, lf.y, 2, 1, '#86EFAC');
+      if (!isInsideScreen(lf.x, lf.y, 2)) {
+        px(c, lf.x, lf.y, 2, 2, '#6EE7B7');
+      }
     });
 
     forestActors.fireflies.forEach((ff, idx) => {
-      const fx = ff.x + (reduced ? 0 : Math.sin(t * 0.08 + ff.phase) * 4);
-      const fy = ff.y + (reduced ? 0 : Math.cos(t * 0.07 + ff.phase) * 3);
-      const glow = reduced ? 0.75 : (0.35 + 0.65 * Math.abs(Math.sin(t * 0.12 + idx)));
-      c.globalAlpha = Math.min(1, glow + pulseEnergy * 0.4);
-      px(c, fx, fy, 1, 1, '#FEF08A');
-      if (glow > 0.75 || pulseEnergy > 0.35) {
-        c.globalAlpha = 0.25;
-        px(c, fx - 1, fy - 1, 3, 3, '#FDE047');
+      const fx = ff.x + (reduced ? 0 : Math.sin(t * 0.09 + ff.phase) * 5);
+      const fy = ff.y + (reduced ? 0 : Math.cos(t * 0.08 + ff.phase) * 4);
+      if (isInsideScreen(fx, fy, 2)) return;
+      const glow = reduced ? 0.8 : (0.4 + 0.6 * Math.abs(Math.sin(t * 0.14 + idx)));
+      c.globalAlpha = Math.min(1, glow + pulseEnergy * 0.35);
+      px(c, fx, fy, 2, 2, '#FEF08A');
+      if (glow > 0.7 || pulseEnergy > 0.3) {
+        c.globalAlpha = 0.28;
+        px(c, fx - 1, fy - 1, 4, 4, '#FDE047');
       }
     });
     c.globalAlpha = 1;
   }
 
   /* =========================================================
-     2. 🎀 可愛らしい (cute)：温かなお部屋・揺れるカーテン・女の子・マグ・猫
+     2. 🎀 可愛らしい (cute)：レトロTV筐体＋女の子＆机＋猫＆ラグ
      ========================================================= */
   function renderCozyRoomScene(c, t, reduced) {
-    // 温かなパステル壁紙と腰板・床
-    px(c, 0, 0, W, 48, '#FDE8F0');
-    // さりげない縦ストライプ壁紙
-    for (let x = 0; x < W; x += 12) {
-      px(c, x, 0, 4, 48, '#FBDCE8');
+    const floorY = H - 30;
+    // 落ち着いたくすみピンク壁紙＆温かな木床（主役の女の子・猫・TVがクッキリ映える）
+    px(c, 0, 0, W, floorY, '#D9B6C5');
+    for (let x = 0; x < W; x += 14) {
+      px(c, x, 0, 4, floorY, '#CFA7B9');
     }
-    px(c, 0, 48, W, 24, '#D9A781'); // 木の床
-    px(c, 0, 48, W, 2, '#BE8B66');
-    // ふわふわ丸ラグ
-    px(c, 16, 56, 46, 11, '#F9B4CE');
-    px(c, 20, 58, 38, 7, '#FCE1EC');
+    px(c, 0, floorY - 3, W, 3, '#F2E2EA'); // 巾木
+    px(c, 0, floorY, W, H - floorY, '#9E7358');
+    px(c, 0, floorY, W, 2, '#7D5841');
 
-    // 大きな窓（外の夕焼け・星）
-    px(c, 14, 8, 42, 30, '#FFFDF9');
-    px(c, 16, 10, 38, 26, '#93B4E8');
-    px(c, 16, 22, 38, 14, '#F9B8C6');
-    px(c, 24, 14, 2, 2, '#FFF7CC');
-    px(c, 42, 13, 3, 3, '#FFF7CC');
-    // 窓格子
-    px(c, 34, 10, 2, 26, '#FFFDF9');
-    px(c, 16, 22, 38, 2, '#FFFDF9');
-
-    // 窓から差し込む柔らかな光
-    c.globalAlpha = 0.16 + pulseEnergy * 0.12;
-    for (let row = 0; row < 40; row += 4) {
-      px(c, 18 + row * 0.65, 16 + row, 26, 4, '#FFF6CC');
+    // 右上の小さな可愛い窓＆揺れるレースカーテン
+    const winX = W - 40;
+    const winY = 8;
+    if (!isInsideScreen(winX + 14, winY + 14, 4)) {
+      px(c, winX, winY, 32, 26, '#FFFDF9');
+      px(c, winX + 2, winY + 2, 28, 12, '#6E8BC4');
+      px(c, winX + 2, winY + 14, 28, 10, '#E89EB5');
+      px(c, winX + 15, winY + 2, 2, 22, '#FFFDF9');
+      px(c, winX + 2, winY + 13, 28, 2, '#FFFDF9');
+      const sw = reduced ? 0 : Math.round(Math.sin(t * 0.08));
+      px(c, winX - 1, winY, 6 + sw, 27, '#FFF3F8');
+      px(c, winX + 27 - sw, winY, 6 + sw, 27, '#FFF3F8');
+      px(c, winX - 2, winY - 1, 36, 2, '#C06C92');
     }
-    c.globalAlpha = 1;
 
-    // 揺れるレースカーテン
-    const curtainSway = reduced ? 0 : Math.round(Math.sin(t * 0.08));
-    px(c, 13, 8, 7 + curtainSway, 31, '#FFF6FA');
-    px(c, 50 - curtainSway, 8, 7 + curtainSway, 31, '#FFF6FA');
-    px(c, 12, 7, 46, 2, '#E28BB0');
+    // ふわふわ丸ラグ（下部）
+    px(c, 16, H - 18, 66, 12, '#B66A8E');
+    px(c, 20, H - 16, 58, 8, '#EBC5D6');
 
-    // 壁の小さな額縁と観葉植物棚
-    px(c, 124, 12, 18, 14, '#E89AB8');
-    px(c, 126, 14, 14, 10, '#FFFDF8');
-    px(c, 130, 17, 6, 4, '#F59E0B');
-    px(c, 122, 32, 26, 2, '#C88D66');
-    px(c, 128, 27, 6, 5, '#F472B6'); // 鉢
-    px(c, 127, 23, 8, 4, '#6EE7B7'); // 葉
+    // ★ 座標逆算：丸角パステル／木目調のレトロテレビ筐体（YouTube画面のすぐ外側）
+    if (screenRect) {
+      const { sx, sy, sw, sh } = screenRect;
+      const rightPanelW = 10;
 
-    // 机・ランプ・スピーカー・マグカップ
-    px(c, 68, 43, 52, 4, '#C98F67');
-    px(c, 71, 47, 4, 16, '#B07752');
-    px(c, 113, 47, 4, 16, '#B07752');
-    // デスクランプ
-    px(c, 72, 37, 2, 6, '#A37B63');
-    px(c, 70, 32, 7, 5, '#FDE047');
-    c.globalAlpha = 0.18 + pulseEnergy * 0.15;
-    px(c, 67, 36, 14, 9, '#FEF08A');
-    c.globalAlpha = 1;
+      // V字アンテナ2本（テレビ上部から伸びる）
+      const antBaseX = sx + Math.floor(sw * 0.45);
+      const antBaseY = sy - 5;
+      for (let i = 0; i < 9; i++) {
+        px(c, antBaseX - i, antBaseY - i, 1, 1, '#3B2330');
+        px(c, antBaseX + 2 + i, antBaseY - i, 1, 1, '#3B2330');
+      }
+      px(c, antBaseX - 9, antBaseY - 9, 2, 2, '#FCE38A');
+      px(c, antBaseX + 10, antBaseY - 9, 2, 2, '#FCE38A');
+      px(c, antBaseX - 2, antBaseY - 1, 6, 2, '#4E2A3B');
 
-    // ミニスピーカー（刻みで揺れる）
-    const spPulse = pulseEnergy > 0.25 ? 1 : 0;
-    px(c, 110, 35 - spPulse, 7, 8 + spPulse, '#7C4D68');
-    px(c, 112, 37 - spPulse, 3, 3, '#F9A8D4');
+      // テレビ外枠（1px濃色アウトライン＋温かなパステルクリーム／木目ベゼル）
+      px(c, sx - 5, sy - 5, sw + 5 + rightPanelW + 1, sh + 10, '#2B1622');
+      px(c, sx - 4, sy - 4, sw + 4 + rightPanelW, sh + 8, '#E598B2'); // パステルピンク外装
+      px(c, sx - 4, sy - 4, sw + 4 + rightPanelW, 2, '#FBCFE0'); // 上面ハイライト
+      // 画面すぐ外側のダークベゼル
+      px(c, sx - 2, sy - 2, sw + 4, sh + 4, '#3B2330');
+
+      // 右側のレトロダイヤル＆スピーカー孔＆電源LED
+      const px0 = sx + sw + 2;
+      px(c, px0, sy + 2, rightPanelW - 3, sh - 4, '#C97B97');
+      // チャンネルダイヤル 2つ
+      px(c, px0 + 1, sy + 5, 5, 5, '#2B1622');
+      px(c, px0 + 2, sy + 6, 3, 3, '#FFF5E1');
+      px(c, px0 + 1, sy + 13, 5, 5, '#2B1622');
+      px(c, px0 + 2, sy + 14, 3, 3, '#FFF5E1');
+      // スピーカー孔ドット
+      for (let gy = sy + 22; gy < sy + sh - 10; gy += 3) {
+        px(c, px0 + 1, gy, 5, 1, '#52283B');
+      }
+      // 電源LED（刻み連動で明るく光る）
+      const ledColor = pulseEnergy > 0.25 ? '#FEF08A' : '#4ADE80';
+      px(c, px0 + 2, sy + sh - 7, 3, 3, '#2B1622');
+      px(c, px0 + 3, sy + sh - 6, 1, 1, ledColor);
+
+      // テレビの上の小さな観葉鉢
+      const potX = sx + 4;
+      const potY = sy - 11;
+      px(c, potX, potY + 3, 6, 3, '#2B1622');
+      px(c, potX + 1, potY + 3, 4, 2, '#F59E0B');
+      px(c, potX, potY, 6, 3, '#10B981');
+      px(c, potX + 2, potY - 1, 2, 2, '#6EE7B7');
+
+      // テレビ台（ローボード）
+      const standY = sy + sh + 5;
+      const standH = Math.max(8, floorY - standY + 3);
+      px(c, sx - 6, standY, sw + 6 + rightPanelW + 2, standH, '#2B1622');
+      px(c, sx - 5, standY + 1, sw + 4 + rightPanelW + 2, standH - 2, '#8F5D40');
+      px(c, sx - 5, standY + 1, sw + 4 + rightPanelW + 2, 2, '#B67F5B');
+      px(c, sx + 2, standY + 4, Math.max(10, sw - 4), 2, '#5C3A26');
+
+      if (screenRect.isVirtual) {
+        px(c, sx, sy, sw, sh, '#2A1D2B');
+        px(c, sx + 3, sy + 3, sw - 6, sh - 6, '#3D293E');
+      }
+    }
+
+    // 右側〜手前の机＆女の子＆マグカップ（画面幅に余裕があればテレビ右側、狭ければ右下）
+    const girlAreaX = (screenRect && (screenRect.sx + screenRect.sw + 38 < W))
+      ? Math.min(W - 26, screenRect.sx + screenRect.sw + 18)
+      : W - 36;
+    const deskY = H - 24;
+
+    // 机と椅子
+    px(c, girlAreaX - 6, deskY, 30, 4, '#2B1622');
+    px(c, girlAreaX - 5, deskY + 1, 28, 2, '#D9A077');
+    px(c, girlAreaX - 3, deskY + 4, 3, 14, '#7D5338');
+    px(c, girlAreaX + 18, deskY + 4, 3, 14, '#7D5338');
 
     // 湯気の立つマグカップ
-    px(c, 101, 39, 5, 4, '#FFFFFF');
-    px(c, 106, 40, 1, 2, '#FFFFFF');
+    const mugX = girlAreaX + 16;
+    const mugY = deskY - 5;
+    px(c, mugX - 1, mugY - 1, 7, 6, '#2B1622');
+    px(c, mugX, mugY, 5, 4, '#FFFFFF');
     cuteActors.steam.forEach((st, idx) => {
-      if (!reduced) {
-        st.y -= 0.18;
-        if (st.y < 30) st.y = 39;
-      }
-      c.globalAlpha = 0.55;
-      px(c, 102 + Math.round(Math.sin(t * 0.12 + idx)), st.y, 2, 1, '#FFFFFF');
+      const syOff = reduced ? (idx * 3) : ((st.y + t * 0.25) % 12);
+      c.globalAlpha = 0.65;
+      px(c, mugX + 1 + Math.round(Math.sin(t * 0.14 + idx)), mugY - 2 - syOff, 2, 1, '#FFFFFF');
     });
     c.globalAlpha = 1;
 
-    // 机で音楽に合わせて揺れながら読書／日記を書く女の子
-    const bob = reduced ? 0 : Math.round(Math.sin(t * 0.18) * (1 + pulseEnergy * 1.6));
-    // 椅子
-    px(c, 84, 49, 12, 3, '#E89AB8');
-    px(c, 86, 52, 2, 10, '#B07752');
-    px(c, 92, 52, 2, 10, '#B07752');
-    // 体（ニット）
-    px(c, 85, 36 + bob, 10, 10, '#F472B6');
-    px(c, 88, 39 + bob, 6, 4, '#FDE2D2'); // 手・腕
-    // 開いたノート／本
-    px(c, 87, 41, 10, 2, '#FFFDF7');
-    // 頭と髪
-    px(c, 86, 26 + bob, 9, 9, '#FDE2D2');
-    px(c, 85, 25 + bob, 11, 5, '#5C3A47');
-    px(c, 84, 29 + bob, 3, 9, '#5C3A47');
-    px(c, 94, 29 + bob, 2, 6, '#5C3A47');
-    // ほっぺ＆目
-    px(c, 90, 31 + bob, 1, 1, '#3B1F2B');
-    px(c, 93, 31 + bob, 1, 1, '#3B1F2B');
-    px(c, 89, 32 + bob, 1, 1, '#FB7185');
-    // リボン
-    px(c, 85, 25 + bob, 3, 2, '#FACC15');
+    // 主役1：机で音楽に合わせて揺れる女の子（1px輪郭＋1.5倍サイズ）
+    const bob = reduced ? 0 : Math.round(Math.sin(t * 0.2) * (1.2 + pulseEnergy * 2.2));
+    drawSprite(c, girlAreaX - 2, deskY - 13 + bob, SPRITE_GIRL, PAL_GIRL, false);
 
-    // ラグの上でしっぽを振る猫
-    const catPerk = pulseEnergy > 0.35 ? 1 : 0;
-    const tailWag = reduced ? 0 : Math.round(Math.sin(t * 0.22) * 2);
-    px(c, 32, 56 - catPerk, 9, 5, '#F5B971'); // 体
-    px(c, 38, 52 - catPerk, 6, 5, '#F5B971'); // 頭
-    px(c, 38, 50 - catPerk, 2, 2, '#F5B971'); // 耳
-    px(c, 42, 50 - catPerk, 2, 2, '#F5B971');
-    const catBlink = !reduced && (t % 64 < 4);
-    px(c, 40, 54 - catPerk, 1, 1, catBlink ? '#F5B971' : '#3B2314');
-    px(c, 42, 54 - catPerk, 1, 1, catBlink ? '#F5B971' : '#3B2314');
-    px(c, 29, 54 + tailWag, 3, 2, '#E69F52'); // しっぽ
+    // 主役2：ラグの上でしっぽを大きく振る猫（1px輪郭＋接地影）
+    const catX = 34;
+    const catY = H - 18;
+    const catPerk = pulseEnergy > 0.28 ? Math.round(pulseEnergy * 3) : 0;
+    const catBlink = !reduced && (t % 68 < 4);
+    const tailWag = reduced ? 0 : Math.round(Math.sin(t * 0.26) * 2.5);
+    drawShadow(c, catX + 7, catY + 9, 7);
+    // しっぽ（1px輪郭付き）
+    px(c, catX - 4, catY + 3 + tailWag, 5, 4, '#241510');
+    px(c, catX - 3, catY + 4 + tailWag, 4, 2, '#E89B48');
+    drawSprite(c, catX, catY - catPerk, catBlink ? SPRITE_CAT_BLINK : SPRITE_CAT_OPEN, PAL_CAT, false);
   }
 
   /* =========================================================
-     3. ⚡ 近未来的 (futuristic)：ネオン都市・高層ビル・歩く人＆ロボ・ホバー車
+     3. ⚡ 近未来的 (futuristic)：ビル壁面LEDビジョン＋ホバー車＋人＆ロボット
      ========================================================= */
   function renderCyberCityScene(c, t, reduced) {
-    // 深いサイバー夜空
-    px(c, 0, 0, W, 24, '#060A18');
-    px(c, 0, 24, W, 26, '#0D1530');
-    px(c, 0, 50, W, 22, '#090F22');
+    const walkY = H - 22;
+    // 深いサイバー夜空（低彩度でネオン・アクターを際立たせる）
+    px(c, 0, 0, W, Math.floor(walkY * 0.45), '#040712');
+    px(c, 0, Math.floor(walkY * 0.45), W, Math.floor(walkY * 0.55), '#0A1024');
 
-    // 遠くのネオン満月／データリング
-    px(c, 122, 7, 16, 16, '#1E1B4B');
-    px(c, 124, 9, 12, 12, '#312E81');
-    px(c, 124, 14, 12, 1, '#E879F9');
-    px(c, 124, 17, 12, 1, '#22D3EE');
-
-    // 高層ビル群＋光る窓
-    const buildings = [
-      { x: 2, w: 18, h: 42, col: '#111C38', accent: '#22D3EE' },
-      { x: 22, w: 15, h: 32, col: '#152244', accent: '#E879F9' },
-      { x: 40, w: 22, h: 48, col: '#0F1A36', accent: '#22D3EE' },
-      { x: 66, w: 16, h: 36, col: '#18244A', accent: '#FACC15' },
-      { x: 86, w: 24, h: 45, col: '#101C3A', accent: '#E879F9' },
-      { x: 114, w: 18, h: 34, col: '#162348', accent: '#22D3EE' },
-      { x: 135, w: 22, h: 44, col: '#0E1833', accent: '#38BDF8' }
-    ];
-
-    const neonPulse = 0.55 + pulseEnergy * 0.45 + holdGlow * 0.25;
-    buildings.forEach((b, bIdx) => {
-      const topY = 54 - b.h;
+    // 背景の遠景ビル群（暗め）
+    [
+      { x: 2, w: 20, h: 74, col: '#0E1730' },
+      { x: 24, w: 16, h: 52, col: '#121D3A' },
+      { x: 136, w: 18, h: 60, col: '#111C38' },
+      { x: 156, w: 18, h: 78, col: '#0C142B' }
+    ].forEach((b, bIdx) => {
+      const topY = walkY - b.h;
       px(c, b.x, topY, b.w, b.h, b.col);
-      // 屋上のネオンライン（刻みで強く脈動）
-      c.globalAlpha = Math.min(1, neonPulse);
-      px(c, b.x, topY, b.w, 1, b.accent);
-      // アンテナ
-      px(c, b.x + Math.floor(b.w / 2), topY - 4, 1, 4, '#64748B');
-      if (!reduced && (t + bIdx * 7) % 24 < 12) {
-        px(c, b.x + Math.floor(b.w / 2), topY - 5, 1, 1, '#F43F5E');
-      }
-      // 窓の明かり
-      for (let wy = topY + 4; wy < 50; wy += 4) {
-        for (let wx = b.x + 3; wx < b.x + b.w - 3; wx += 4) {
-          const lit = ((wx * 7 + wy * 13 + bIdx) % 5) !== 0;
-          if (!lit) continue;
-          c.globalAlpha = ((wx + wy + (reduced ? 0 : Math.floor(t / 14))) % 9 === 0) ? 0.95 : 0.45;
-          px(c, wx, wy, 2, 2, (wx + wy) % 3 === 0 ? b.accent : '#93C5FD');
+      for (let wy = topY + 6; wy < walkY - 4; wy += 6) {
+        for (let wx = b.x + 3; wx < b.x + b.w - 3; wx += 5) {
+          if ((wx + wy + bIdx) % 3 === 0) continue;
+          c.globalAlpha = 0.35;
+          px(c, wx, wy, 2, 2, (wx + wy) % 2 === 0 ? '#38BDF8' : '#C084FC');
         }
       }
     });
     c.globalAlpha = 1;
 
-    // 空を横切るホバー車＋光跡
+    // ★ 座標逆算：高層ビル壁面の大型ネオンLEDビジョン筐体
+    if (screenRect) {
+      const { sx, sy, sw, sh } = screenRect;
+      // 背後のメイン高層ビル壁面
+      px(c, sx - 8, Math.max(0, sy - 8), sw + 16, walkY - Math.max(0, sy - 8), '#0B1328');
+      px(c, sx - 7, Math.max(0, sy - 7), sw + 14, walkY - Math.max(0, sy - 7), '#121E3D');
+
+      // ダークメタリック外枠
+      px(c, sx - 4, sy - 4, sw + 8, sh + 8, '#050812');
+      px(c, sx - 3, sy - 3, sw + 6, sh + 6, '#263554');
+      px(c, sx - 1, sy - 1, sw + 2, sh + 2, '#070B16');
+
+      // 四隅のシアン／マゼンタ発光LEDブラケット（刻みで鮮やかに脈動）
+      const ledAlpha = Math.min(1, 0.72 + pulseEnergy * 0.28 + holdGlow * 0.2);
+      c.globalAlpha = ledAlpha;
+      const bLen = 8;
+      // 左上・右下：シアン
+      px(c, sx - 4, sy - 4, bLen, 2, '#22D3EE');
+      px(c, sx - 4, sy - 4, 2, bLen, '#22D3EE');
+      px(c, sx + sw + 4 - bLen, sy + sh + 2, bLen, 2, '#22D3EE');
+      px(c, sx + sw + 2, sy + sh + 4 - bLen, 2, bLen, '#22D3EE');
+      // 右上・左下：マゼンタ
+      px(c, sx + sw + 4 - bLen, sy - 4, bLen, 2, '#E879F9');
+      px(c, sx + sw + 2, sy - 4, 2, bLen, '#E879F9');
+      px(c, sx - 4, sy + sh + 2, bLen, 2, '#E879F9');
+      px(c, sx - 4, sy + sh + 4 - bLen, 2, bLen, '#E879F9');
+      c.globalAlpha = 1;
+
+      // 屋上アンテナ＋点滅ビーコン
+      px(c, sx + 8, sy - 11, 1, 7, '#64748B');
+      px(c, sx + sw - 10, sy - 13, 1, 9, '#64748B');
+      if (!reduced && (t % 20 < 10)) {
+        px(c, sx + 8, sy - 12, 2, 2, '#F43F5E');
+        px(c, sx + sw - 10, sy - 14, 2, 2, '#22D3EE');
+      }
+
+      // 下部の鉄骨トラス構造
+      const trussY = sy + sh + 4;
+      const trussH = Math.max(4, walkY - trussY);
+      px(c, sx + 6, trussY, 2, trussH, '#334155');
+      px(c, sx + sw - 8, trussY, 2, trussH, '#334155');
+      for (let ty = trussY + 2; ty < walkY - 2; ty += 5) {
+        px(c, sx + 8, ty, sw - 16, 1, '#1E293B');
+      }
+
+      if (screenRect.isVirtual) {
+        px(c, sx, sy, sw, sh, '#070E20');
+        px(c, sx + 3, sy + 3, sw - 6, sh - 6, '#0E1C3D');
+      }
+    }
+
+    // 空を横切るネオンホバー車（YouTube画面より上・外を疾走）
     cyberActors.cars.forEach((car) => {
       if (!reduced) {
-        car.x += car.dir * (car.speed + pulseEnergy * 1.4);
-        if (car.dir > 0 && car.x > W + 16) car.x = -16;
-        if (car.dir < 0 && car.x < -16) car.x = W + 16;
+        car.x += car.dir * (car.speed + pulseEnergy * 1.6);
+        if (car.dir > 0 && car.x > W + 18) car.x = -18;
+        if (car.dir < 0 && car.x < -18) car.x = W + 18;
       }
       const cx = Math.floor(car.x);
-      c.globalAlpha = 0.35;
-      px(c, cx - car.dir * 8, car.y + 1, 8, 1, car.color);
+      if (isInsideScreen(cx + 5, car.y + 2, 3)) return;
+      c.globalAlpha = 0.45;
+      px(c, cx - car.dir * 12, car.y + 2, 12, 2, car.color);
       c.globalAlpha = 1;
-      px(c, cx, car.y, 6, 2, '#E2E8F0');
-      px(c, cx + (car.dir > 0 ? 5 : 0), car.y, 1, 2, car.color);
+      px(c, cx - 1, car.y - 1, 12, 6, '#050812'); // 1px輪郭
+      px(c, cx, car.y, 10, 4, '#E2E8F0');
+      px(c, cx + 2, car.y + 1, 6, 2, '#1E293B');
+      px(c, cx + (car.dir > 0 ? 9 : 0), car.y + 1, 2, 2, car.color);
     });
 
     // 高架ネオン遊歩道
-    px(c, 0, 54, W, 18, '#0B1328');
-    c.globalAlpha = Math.min(1, 0.7 + pulseEnergy * 0.3);
-    px(c, 0, 54, W, 2, '#22D3EE');
-    px(c, 0, 62, W, 1, '#E879F9');
+    px(c, 0, walkY, W, H - walkY, '#0A1226');
+    c.globalAlpha = Math.min(1, 0.78 + pulseEnergy * 0.22);
+    px(c, 0, walkY, W, 2, '#22D3EE');
+    px(c, 0, walkY + 12, W, 1, '#E879F9');
     c.globalAlpha = 1;
 
-    // 歩く人と浮遊ロボット
+    // 主役：歩く人＆浮遊ロボット（1px輪郭＋接地影・1.5倍サイズ）
     cyberActors.walkers.forEach((w, idx) => {
       if (!reduced) {
-        w.x += w.dir * w.speed;
-        if (w.x > W - 12) w.dir = -1;
+        w.x += w.dir * (w.speed + pulseEnergy * 0.25);
+        if (w.x > W - 18) w.dir = -1;
         if (w.x < 10) w.dir = 1;
       }
       const wx = Math.floor(w.x);
+      const groundY = H - 5;
       if (w.isBot) {
-        const hover = reduced ? 0 : Math.round(Math.sin(t * 0.25) * 1.5);
-        px(c, wx, 55 + hover, 5, 4, '#CBD5E1');
-        px(c, wx + 1, 56 + hover, 3, 2, '#22D3EE');
-        px(c, wx + 2, 53 + hover, 1, 2, '#E879F9');
+        const hover = reduced ? 0 : Math.round(Math.sin(t * 0.24) * 2 + pulseEnergy * 3);
+        drawShadow(c, wx + 5, groundY, 5);
+        drawSprite(c, wx, groundY - 12 - hover, SPRITE_ROBOT, PAL_ROBOT, w.dir < 0);
       } else {
-        const step = !reduced && ((t + idx * 5) % 10 < 5);
-        px(c, wx + 1, 52, 2, 2, '#E2E8F0');
-        px(c, wx, 54, 4, 4, idx === 0 ? '#38BDF8' : '#C084FC');
-        px(c, wx + (step ? 0 : 1), 58, 1, 3, '#94A3B8');
-        px(c, wx + (step ? 2 : 3), 58, 1, 3, '#94A3B8');
+        const stepA = !reduced && ((t + idx * 6) % 10 < 5);
+        drawShadow(c, wx + 4, groundY, 4);
+        drawSprite(
+          c,
+          wx,
+          groundY - 9 - (pulseEnergy > 0.35 ? 1 : 0),
+          stepA ? SPRITE_WALKER_A : SPRITE_WALKER_B,
+          { K: '#050812', S: '#FFE4D6', C: w.coat, W: '#F8FAFC' },
+          w.dir < 0
+        );
       }
     });
 
     // 漂う光粒
     cyberActors.sparks.forEach((sp, idx) => {
-      const sy = reduced ? sp.y : (54 - ((t * 0.4 + idx * 9) % 42));
-      c.globalAlpha = 0.45 + pulseEnergy * 0.4;
-      px(c, sp.x, sy, 1, 1, idx % 2 === 0 ? '#22D3EE' : '#E879F9');
+      const sy = reduced ? sp.y : (walkY - 2 - ((t * 0.45 + idx * 11) % (walkY - 10)));
+      if (isInsideScreen(sp.x, sy, 2)) return;
+      c.globalAlpha = 0.55 + pulseEnergy * 0.4;
+      px(c, sp.x, sy, 2, 2, idx % 2 === 0 ? '#22D3EE' : '#E879F9');
     });
     c.globalAlpha = 1;
   }
 
   /* =========================================================
-     4. 🌙 予備（ダーク／その他テーマ用）：星空と街灯の静かな夜
+     4. 🌙 その他テーマ用 (night)：真鍮フレームの静かな屋外スクリーン
      ========================================================= */
   function renderStarryNightScene(c, t, reduced) {
-    px(c, 0, 0, W, 46, '#0B0F1A');
-    px(c, 0, 46, W, 26, '#141B2D');
-    for (let i = 0; i < 16; i++) {
+    const floorY = H - 24;
+    px(c, 0, 0, W, floorY, '#080C17');
+    px(c, 0, floorY, W, H - floorY, '#111829');
+    for (let i = 0; i < 18; i++) {
       const sx = (i * 23 + 7) % W;
-      const sy = (i * 11 + 5) % 36;
-      c.globalAlpha = reduced ? 0.7 : (0.35 + 0.65 * Math.abs(Math.sin(t * 0.1 + i)));
+      const sy = (i * 13 + 5) % (floorY - 8);
+      if (isInsideScreen(sx, sy, 2)) continue;
+      c.globalAlpha = reduced ? 0.75 : (0.35 + 0.65 * Math.abs(Math.sin(t * 0.1 + i)));
       px(c, sx, sy, 1, 1, '#FEF08A');
     }
     c.globalAlpha = 1;
-    // 街灯とレコードベンチ
-    px(c, 36, 20, 2, 34, '#64748B');
-    px(c, 33, 18, 8, 3, '#FDE047');
-    c.globalAlpha = 0.18 + pulseEnergy * 0.15;
-    px(c, 26, 21, 22, 30, '#FEF08A');
-    c.globalAlpha = 1;
-    px(c, 0, 54, W, 18, '#0F1524');
+
+    if (screenRect) {
+      const { sx, sy, sw, sh } = screenRect;
+      px(c, sx - 4, sy - 4, sw + 8, sh + 8, '#1A1308');
+      px(c, sx - 3, sy - 3, sw + 6, sh + 6, '#C89B3C');
+      px(c, sx - 1, sy - 1, sw + 2, sh + 2, '#0A0D16');
+      // 足元ライト
+      [sx + 6, sx + sw - 10].forEach((lx) => {
+        px(c, lx, floorY - 3, 4, 3, '#F4D57A');
+      });
+    }
   }
 
   const SCENE_RENDERERS = {
@@ -540,8 +906,8 @@ window.YugenPixelScene = (function () {
     renderer(ctx, tick, reduced);
     updateAndDrawParticles(ctx);
 
-    pulseEnergy = Math.max(0, pulseEnergy * 0.86 - 0.01);
-    holdGlow = Math.max(0, holdGlow * 0.9 - 0.01);
+    pulseEnergy = Math.max(0, pulseEnergy * 0.85 - 0.01);
+    holdGlow = Math.max(0, holdGlow * 0.88 - 0.01);
     tick += 1;
   }
 
@@ -556,19 +922,55 @@ window.YugenPixelScene = (function () {
     drawFrame();
   }
 
+  function attachObservers() {
+    detachObservers();
+    if (typeof ResizeObserver === 'function') {
+      resizeObserver = new ResizeObserver(() => {
+        if (!running) return;
+        syncGeometry();
+        drawFrame();
+      });
+      if (stageEl) resizeObserver.observe(stageEl);
+      if (ytEl) resizeObserver.observe(ytEl);
+    }
+    window.addEventListener('resize', handleWindowResize, { passive: true });
+    window.addEventListener('orientationchange', handleWindowResize, { passive: true });
+  }
+
+  function detachObservers() {
+    if (resizeObserver) {
+      try { resizeObserver.disconnect(); } catch (_) {}
+      resizeObserver = null;
+    }
+    window.removeEventListener('resize', handleWindowResize);
+    window.removeEventListener('orientationchange', handleWindowResize);
+  }
+
+  function handleWindowResize() {
+    if (!running) return;
+    syncGeometry();
+    drawFrame();
+  }
+
   function start(themeName) {
     currentTheme = SCENE_RENDERERS[themeName] ? themeName : 'calm';
-    canvas = document.getElementById('pixelSceneCanvas');
+    syncGeometry();
     if (!canvas) return;
-    canvas.width = W;
-    canvas.height = H;
     ctx = canvas.getContext('2d');
     if (!ctx) return;
 
     running = true;
     pausedByHidden = false;
     lastFrameMs = 0;
+    attachObservers();
     drawFrame();
+
+    // 初回レイアウト確定直後に1フレーム遅れて座標を再計測（1pxズレ防止）
+    requestAnimationFrame(() => {
+      if (!running) return;
+      syncGeometry();
+      drawFrame();
+    });
 
     if (rafId) cancelAnimationFrame(rafId);
     rafId = requestAnimationFrame(loop);
@@ -577,6 +979,7 @@ window.YugenPixelScene = (function () {
   function stop() {
     running = false;
     pausedByHidden = false;
+    detachObservers();
     if (rafId) {
       cancelAnimationFrame(rafId);
       rafId = null;
@@ -588,19 +991,28 @@ window.YugenPixelScene = (function () {
 
   function setTheme(themeName) {
     currentTheme = SCENE_RENDERERS[themeName] ? themeName : 'calm';
-    if (running) drawFrame();
+    if (running) {
+      syncGeometry();
+      drawFrame();
+    }
+  }
+
+  function refreshLayout() {
+    if (!running) return;
+    syncGeometry();
+    drawFrame();
   }
 
   function pulse(type) {
     if (!running) return;
     if (type === 'burst') {
       pulseEnergy = 1.0;
-      holdGlow = 0.6;
+      holdGlow = 0.7;
     } else if (type === 'hold') {
-      holdGlow = 0.85;
-      pulseEnergy = Math.max(pulseEnergy, 0.45);
+      holdGlow = 0.9;
+      pulseEnergy = Math.max(pulseEnergy, 0.5);
     } else {
-      pulseEnergy = Math.min(1, pulseEnergy + 0.65);
+      pulseEnergy = Math.min(1, pulseEnergy + 0.72);
     }
     if (!prefersReducedMotion()) {
       spawnParticles(currentTheme, type || 'tap');
@@ -609,7 +1021,6 @@ window.YugenPixelScene = (function () {
     }
   }
 
-  // タブ非表示時はRAFを停止してバッテリー節約、復帰時に再開
   document.addEventListener('visibilitychange', () => {
     if (document.hidden) {
       if (running && rafId) {
@@ -620,6 +1031,7 @@ window.YugenPixelScene = (function () {
     } else if (pausedByHidden && running) {
       pausedByHidden = false;
       lastFrameMs = 0;
+      syncGeometry();
       rafId = requestAnimationFrame(loop);
     }
   });
@@ -628,6 +1040,7 @@ window.YugenPixelScene = (function () {
     start,
     stop,
     setTheme,
+    refreshLayout,
     pulse,
     SCENE_RENDERERS
   };
