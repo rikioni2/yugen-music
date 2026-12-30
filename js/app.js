@@ -224,6 +224,7 @@
     catalogTracks: [],
     firestorePublicTracks: [],
     mergedPoolCount: 0,
+    dislikeStats: null,
     fallbackCandidates: {},
     deliveryDateKey: getDeliveryDateKeyNow(),
     rerollNonce: 0,
@@ -1108,7 +1109,7 @@
       <div class="overlay-actions">
         <button type="button" class="btn-zero-like" data-action="zero-tap-like">♡ 実は好きだった（静かに聴いた）</button>
         <button type="button" class="btn-zero-dislike" data-action="zero-tap-dislike">✕ 次からは出さない（好みに合わない）</button>
-        <button type="button" class="btn-ghost-full" data-action="close-stamp-modal">判断をスキップして閉じる</button>
+        <button type="button" class="btn-zero-skip" data-action="close-stamp-modal">判断をスキップして閉じる</button>
       </div>
     `;
 
@@ -1307,9 +1308,13 @@
     }
     const creatorCount = state.firestorePublicTracks.length;
     const catCount = state.catalogTracks.length;
+    const ds = state.dislikeStats;
+    const dislikeInfo = (ds && ds.skippedTotal > 0)
+      ? ` ｜ dislike除外 ${ds.skippedTotal}曲（本人${ds.exactExcluded}/同歌手${ds.sameArtistExcluded}/高類似${ds.highSimExcluded}）`
+      : '';
     bar.classList.remove('is-hidden');
     bar.innerHTML = `
-      <span class="debug-rec-meta">配信日: ${esc(state.deliveryDateKey)} ｜ 候補 ${state.mergedPoolCount}曲（カタログ${catCount} / 投稿${creatorCount}）｜ #${state.rerollNonce}</span>
+      <span class="debug-rec-meta">配信日: ${esc(state.deliveryDateKey)} ｜ 候補 ${state.mergedPoolCount}曲（カタログ${catCount} / 投稿${creatorCount}）${esc(dislikeInfo)} ｜ #${state.rerollNonce}</span>
       <div class="debug-rec-actions">
         <button type="button" class="debug-rec-btn" data-action="replay-stamp-sound">🔊 押印音</button>
         <button type="button" class="debug-rec-btn" data-action="debug-reroll">🎲 [検証] 3通を引き直す</button>
@@ -1353,6 +1358,7 @@
         playsLeft: typeof existingPlays[picked.id] === 'number' ? existingPlays[picked.id] : 3
       }));
       state.fallbackCandidates = res.fallbackCandidates || {};
+      state.dislikeStats = res.dislikeStats || null;
       refreshBonusCandidate({ forceRepick: !!opts.forceBonusRepick });
       renderEnvelopes();
       renderBonusEnvelopeSection();
@@ -1426,7 +1432,8 @@
     }
   }
 
-  function tryUnlockBonusEnvelope(reason) {
+  function tryUnlockBonusEnvelope(reason, options) {
+    const opts = options || {};
     if (!state.bonusState || state.bonusState.dateKey !== state.deliveryDateKey) {
       state.bonusState = loadBonusStateForDate(state.deliveryDateKey);
     }
@@ -1448,7 +1455,8 @@
     state.bonusJustUnlocked = true;
     renderBonusEnvelopeSection();
 
-    if (window.YugenSound && typeof window.YugenSound.playKizamuHoldRelease === 'function') {
+    // スタンプ着弾演出中は高いチャイム音が重ならないよう無音にする
+    if (!opts.silentSound && window.YugenSound && typeof window.YugenSound.playKizamuHoldRelease === 'function') {
       window.YugenSound.playKizamuHoldRelease();
     }
     vibrateSafe([15, 30, 20]);
@@ -1456,7 +1464,8 @@
     return true;
   }
 
-  function markTrackCompletedForBonus(track) {
+  function markTrackCompletedForBonus(track, options) {
+    const opts = options || {};
     if (!track || track.isPreview) return;
     if (!state.bonusState || state.bonusState.dateKey !== state.deliveryDateKey) {
       state.bonusState = loadBonusStateForDate(state.deliveryDateKey);
@@ -1478,7 +1487,7 @@
       }
       renderBonusEnvelopeSection();
       if (state.bonusState.completedRegularSlots.length >= 3) {
-        tryUnlockBonusEnvelope('complete3');
+        tryUnlockBonusEnvelope('complete3', { silentSound: !!opts.silentSound });
       }
     }
   }
@@ -3455,22 +3464,34 @@
       }
     }
 
-    // スロット予備が尽きた場合は全統合プールから未試行曲を探す
+    // スロット予備が尽きた場合は全統合プールから未試行曲を探す（dislike本人＆類似曲も段階回避）
     if (REC) {
       const pool = REC.mergeCandidatePool(
         state.catalogTracks.length > 0 ? state.catalogTracks : window.YUGEN_DATA.dailyTracks,
         state.firestorePublicTracks
       );
-      for (const cand of pool) {
-        if (cand && cand.youtubeId && !excludeIds.has(cand.id) && !excludeYtIds.has(cand.youtubeId) && !activeYtSet.has(cand.youtubeId)) {
-          return Object.assign({}, cand, {
-            slot: failedTrack.slot || 'メイン枠',
-            slotLabel: failedTrack.slotLabel || '',
-            slotSub: failedTrack.slotSub || '代替セレクト',
-            icon: failedTrack.icon || '♪',
-            recommendReason: '再生エラーに伴い自動で選んだ代替トラック'
-          });
-        }
+      const profile = REC.buildPreferenceProfile(state.savedCards, state.seedTags, pool, state.trackFeedback);
+      const eligible = pool.filter((cand) => {
+        if (!cand || !cand.youtubeId) return false;
+        if (excludeIds.has(cand.id) || excludeYtIds.has(cand.youtubeId) || activeYtSet.has(cand.youtubeId)) return false;
+        const rel = typeof REC.evaluateDislikeRelation === 'function' ? REC.evaluateDislikeRelation(cand, profile) : { level: 'none' };
+        return rel.level !== 'exact';
+      });
+      const ranked = eligible.slice().sort((a, b) => {
+        const order = { none: 0, mid_sim: 1, high_sim: 2, same_artist: 3, exact: 4 };
+        const ra = typeof REC.evaluateDislikeRelation === 'function' ? REC.evaluateDislikeRelation(a, profile).level : 'none';
+        const rb = typeof REC.evaluateDislikeRelation === 'function' ? REC.evaluateDislikeRelation(b, profile).level : 'none';
+        return (order[ra] || 0) - (order[rb] || 0);
+      });
+      if (ranked.length > 0) {
+        const cand = ranked[0];
+        return Object.assign({}, cand, {
+          slot: failedTrack.slot || 'メイン枠',
+          slotLabel: failedTrack.slotLabel || '',
+          slotSub: failedTrack.slotSub || '代替セレクト',
+          icon: failedTrack.icon || '♪',
+          recommendReason: '再生エラーに伴い自動で選んだ代替トラック'
+        });
       }
     }
     return null;
@@ -4112,8 +4133,8 @@
       projectedCount: getRealSavedCards().length + 1
     });
 
-    // 通常3通の進捗更新＆ボーナス封筒完了判定（1タップ以上の刻印完了）
-    markTrackCompletedForBonus(t);
+    // 通常3通の進捗更新＆ボーナス封筒完了判定（スタンプ演出中はボーナスチャイムを重ねない）
+    markTrackCompletedForBonus(t, { silentSound: true });
 
     // 2. #stampModal が確実に描画された次フレーム以降に背面の #playerModal を非表示化（封筒チラ見え完全防止）
     requestAnimationFrame(() => {

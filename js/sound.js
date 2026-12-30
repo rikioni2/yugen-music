@@ -67,17 +67,29 @@ window.YugenSound = (function () {
         openBoostBus.connect(openLimiter);
         openLimiter.connect(ctx.destination);
 
-        // 押印（スタンプ）音の専用ブースト＆ピーク保護リミッター経路（master/comp非経由）
+        // 押印（スタンプ）音の専用ブースト＆ソフト飽和＋ピーク保護リミッター経路（master/comp非経由）
+        // 過度なデジタルクリップを防ぎつつスマホスピーカーで「ドン！」の体感音圧を約3倍化
+        const stampShaper = ctx.createWaveShaper();
+        const shaperSamples = 1024;
+        const shaperCurve = new Float32Array(shaperSamples);
+        for (let i = 0; i < shaperSamples; i++) {
+          const x = (i * 2) / (shaperSamples - 1) - 1;
+          shaperCurve[i] = Math.tanh(x * 1.85);
+        }
+        stampShaper.curve = shaperCurve;
+        stampShaper.oversample = '2x';
+
         const stampLimiter = ctx.createDynamicsCompressor();
-        stampLimiter.threshold.value = -2;
-        stampLimiter.knee.value = 4;
-        stampLimiter.ratio.value = 12;
-        stampLimiter.attack.value = 0.002;
-        stampLimiter.release.value = 0.06;
+        stampLimiter.threshold.value = -0.5;
+        stampLimiter.knee.value = 2;
+        stampLimiter.ratio.value = 20;
+        stampLimiter.attack.value = 0.001;
+        stampLimiter.release.value = 0.045;
 
         stampBoostBus = ctx.createGain();
-        stampBoostBus.gain.value = 2.6;
-        stampBoostBus.connect(stampLimiter);
+        stampBoostBus.gain.value = 3.9;
+        stampBoostBus.connect(stampShaper);
+        stampShaper.connect(stampLimiter);
         stampLimiter.connect(ctx.destination);
       }
       if (ctx.state === 'suspended') {
@@ -534,56 +546,56 @@ window.YugenSound = (function () {
     const now = ac.currentTime;
     const target = stampBoostBus || master;
 
-    // 1. 重みのある低域着弾ボディ（160Hz → 44Hz：旧0.26×0.72 → 新1.0×2.6 ≒ 約10倍＋リミッター保護）
+    // 1. 重みのある低域着弾ボディ（155Hz → 42Hz：旧1.0×2.6 → 新2.0×3.9 = 実効3.0倍）
     const bodyOsc = ac.createOscillator();
     const bodyGain = ac.createGain();
     bodyOsc.type = 'sine';
-    bodyOsc.frequency.setValueAtTime(160, now);
-    bodyOsc.frequency.exponentialRampToValueAtTime(44, now + 0.16);
+    bodyOsc.frequency.setValueAtTime(155, now);
+    bodyOsc.frequency.exponentialRampToValueAtTime(42, now + 0.18);
     bodyGain.gain.setValueAtTime(0.001, now);
-    bodyGain.gain.linearRampToValueAtTime(1.0, now + 0.006);
-    bodyGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.24);
+    bodyGain.gain.linearRampToValueAtTime(2.0, now + 0.005);
+    bodyGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.28);
     bodyOsc.connect(bodyGain);
     bodyGain.connect(target);
     bodyOsc.start(now);
-    bodyOsc.stop(now + 0.26);
+    bodyOsc.stop(now + 0.30);
 
-    // 2. スマホ内蔵スピーカー向け中域パンチ（195Hz → 75Hz：旧0.11 → 新0.88）
+    // 2. スマホ内蔵スピーカー向け中低域パンチ（210Hz → 78Hz：旧0.88×2.6 → 新1.76×3.9 = 実効3.0倍）
     const punchOsc = ac.createOscillator();
     const punchGain = ac.createGain();
     punchOsc.type = 'triangle';
-    punchOsc.frequency.setValueAtTime(195, now);
-    punchOsc.frequency.exponentialRampToValueAtTime(75, now + 0.105);
+    punchOsc.frequency.setValueAtTime(210, now);
+    punchOsc.frequency.exponentialRampToValueAtTime(78, now + 0.12);
     punchGain.gain.setValueAtTime(0.001, now);
-    punchGain.gain.linearRampToValueAtTime(0.88, now + 0.004);
-    punchGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.13);
+    punchGain.gain.linearRampToValueAtTime(1.76, now + 0.004);
+    punchGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.16);
     punchOsc.connect(punchGain);
     punchGain.connect(target);
     punchOsc.start(now);
-    punchOsc.stop(now + 0.15);
+    punchOsc.stop(now + 0.18);
 
-    // 2b. 硬質な印鑑の輪郭アタック（380Hz → 120Hz、50msの鋭い立ち上がり）
+    // 2b. 印鑑の硬質な着弾アタック（340Hz → 110Hz、音程感のない65ms打撃：旧0.55×2.6 → 新1.10×3.9 = 実効3.0倍）
     const crackOsc = ac.createOscillator();
     const crackGain = ac.createGain();
     crackOsc.type = 'triangle';
-    crackOsc.frequency.setValueAtTime(380, now);
-    crackOsc.frequency.exponentialRampToValueAtTime(120, now + 0.045);
+    crackOsc.frequency.setValueAtTime(340, now);
+    crackOsc.frequency.exponentialRampToValueAtTime(110, now + 0.052);
     crackGain.gain.setValueAtTime(0.001, now);
-    crackGain.gain.linearRampToValueAtTime(0.55, now + 0.003);
-    crackGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.055);
+    crackGain.gain.linearRampToValueAtTime(1.10, now + 0.003);
+    crackGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.065);
     crackOsc.connect(crackGain);
     crackGain.connect(target);
     crackOsc.start(now);
-    crackOsc.stop(now + 0.065);
+    crackOsc.stop(now + 0.075);
 
-    // 3. 乾いた印影・紙打ちアタックノイズ（600Hz〜2.2kHz帯域を明瞭化・旧0.22 → 新0.92）
+    // 3. 乾いた印影・紙打ちローパス系ノイズアタック（高域の「ピ」を排し中低域打撃を強調：旧0.92×2.6 → 新1.84×3.9 = 実効3.0倍）
     try {
-      const noiseDur = 0.085;
+      const noiseDur = 0.095;
       const sampleCount = Math.max(1, Math.floor(ac.sampleRate * noiseDur));
       const noiseBuf = ac.createBuffer(1, sampleCount, ac.sampleRate);
       const ch = noiseBuf.getChannelData(0);
       for (let i = 0; i < sampleCount; i++) {
-        const env = Math.pow(1 - i / sampleCount, 1.8);
+        const env = Math.pow(1 - i / sampleCount, 1.75);
         ch[i] = (Math.random() * 2 - 1) * env;
       }
       const noiseSrc = ac.createBufferSource();
@@ -591,16 +603,16 @@ window.YugenSound = (function () {
 
       const bp = ac.createBiquadFilter();
       bp.type = 'bandpass';
-      bp.frequency.setValueAtTime(1250, now);
-      bp.Q.setValueAtTime(0.85, now);
+      bp.frequency.setValueAtTime(720, now);
+      bp.Q.setValueAtTime(0.7, now);
 
       const lp = ac.createBiquadFilter();
       lp.type = 'lowpass';
-      lp.frequency.setValueAtTime(2400, now);
+      lp.frequency.setValueAtTime(1450, now);
 
       const noiseGain = ac.createGain();
       noiseGain.gain.setValueAtTime(0.001, now);
-      noiseGain.gain.linearRampToValueAtTime(0.92, now + 0.003);
+      noiseGain.gain.linearRampToValueAtTime(1.84, now + 0.003);
       noiseGain.gain.exponentialRampToValueAtTime(0.0001, now + noiseDur);
 
       noiseSrc.connect(bp);
@@ -611,9 +623,7 @@ window.YugenSound = (function () {
       noiseSrc.stop(now + noiseDur + 0.01);
     } catch (_) {}
 
-    // 4. 控えめな金属／箔の余韻（専用バス経由で旧0.032/0.024 → 新0.14/0.10）
-    playTone(1318.51, 0.025, 0.52, 'sine', 0.14, false, target);
-    playTone(1975.53, 0.06, 0.62, 'triangle', 0.10, false, target);
+    // ※高域チャイム／箔の余韻（「ピロン」成分：1318.51Hz / 1975.53Hz）はv21で完全削除
   }
 
   // 感性カード保存時の「物理スタンプ着弾音」（専用ブーストバス＆リミッター・効果音OFF時は無音）

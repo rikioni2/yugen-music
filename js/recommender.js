@@ -149,6 +149,8 @@
     const dislikedIds = new Set();
     const dislikedYtIds = new Set();
     const dislikedArtists = new Set();
+    const dislikedItems = [];
+    const positiveTagWeights = {};
     const stampedArtists = {};
     const exploredRegions = new Set();
     const exploredEras = new Set();
@@ -168,6 +170,7 @@
       const tags = extractTagsFromItem(c);
       tags.forEach((tg) => {
         tagWeights[tg] = (tagWeights[tg] || 0) + tapFactor;
+        positiveTagWeights[tg] = (positiveTagWeights[tg] || 0) + tapFactor;
       });
 
       if (isCardWithinRecentDays(c, 14, nowMs)) {
@@ -198,6 +201,7 @@
         likedQuietCount += 1;
         tags.forEach((tg) => {
           tagWeights[tg] = (tagWeights[tg] || 0) + 2.2;
+          positiveTagWeights[tg] = (positiveTagWeights[tg] || 0) + 2.2;
         });
         if (!updatedMs || (nowMs - updatedMs) <= FOURTEEN_DAYS_MS) {
           if (fb.trackId) recent14Ids.add(String(fb.trackId));
@@ -211,14 +215,18 @@
       } else if (fb.sentiment === 'dislike') {
         if (fb.trackId) dislikedIds.add(String(fb.trackId));
         if (fb.youtubeId) dislikedYtIds.add(String(fb.youtubeId));
-        // ジャンル丸ごと消滅させない程度の穏やかなマイナス重み
         tags.forEach((tg) => {
-          dislikedTagPenalties[tg] = Math.min(2.6, (dislikedTagPenalties[tg] || 0) + 0.9);
+          dislikedTagPenalties[tg] = Math.min(4.0, (dislikedTagPenalties[tg] || 0) + 1.5);
         });
-        // 同じアーティストは30日間（解除されるまで）減点
-        if (artistKey && (!updatedMs || (nowMs - updatedMs) <= 30 * 24 * 60 * 60 * 1000)) {
+        if (artistKey) {
           dislikedArtists.add(artistKey);
         }
+        dislikedItems.push({
+          trackId: fb.trackId ? String(fb.trackId) : '',
+          youtubeId: fb.youtubeId ? String(fb.youtubeId) : '',
+          artistKey,
+          tagSet: new Set(tags)
+        });
       }
     });
 
@@ -238,6 +246,7 @@
       seedTags: cleanSeeds,
       hasPreferences: realCards.length > 0 || cleanSeeds.length > 0 || likedQuietCount > 0,
       tagWeights,
+      positiveTagWeights,
       dislikedTagPenalties,
       topTags,
       unexploredTags,
@@ -246,6 +255,7 @@
       dislikedIds,
       dislikedYtIds,
       dislikedArtists,
+      dislikedItems,
       stampedArtists,
       exploredRegions,
       exploredEras
@@ -373,33 +383,145 @@
     return { sum, bestTag };
   }
 
-  function computeCommonPenalties(track, profile, chosenTracks) {
-    let penalty = 0;
-    if (profile) {
-      if ((profile.dislikedIds && profile.dislikedIds.has(track.id))
-          || (profile.dislikedYtIds && profile.dislikedYtIds.has(track.youtubeId))) {
-        penalty += 120;
+  /* ---- dislike 類似度評価（完全一致 / 同一アーティスト / 高類似 / 中類似） ---- */
+  function evaluateDislikeRelation(track, profile) {
+    if (!track || !profile) {
+      return { level: 'none', maxShared: 0, maxJaccard: 0, sharedTags: [] };
+    }
+    const tid = String(track.id || '');
+    const ytid = String(track.youtubeId || '');
+    if ((profile.dislikedIds && profile.dislikedIds.has(tid))
+        || (profile.dislikedYtIds && profile.dislikedYtIds.has(ytid))) {
+      return { level: 'exact', maxShared: 99, maxJaccard: 1, sharedTags: [] };
+    }
+
+    const ak = getArtistKey(track);
+    if (ak && profile.dislikedArtists && profile.dislikedArtists.has(ak)) {
+      return { level: 'same_artist', maxShared: 99, maxJaccard: 1, sharedTags: [] };
+    }
+
+    const items = Array.isArray(profile.dislikedItems) ? profile.dislikedItems : [];
+    if (items.length === 0) {
+      return { level: 'none', maxShared: 0, maxJaccard: 0, sharedTags: [] };
+    }
+
+    const trackTags = new Set(extractTagsFromItem(track));
+    if (trackTags.size === 0) {
+      return { level: 'none', maxShared: 0, maxJaccard: 0, sharedTags: [] };
+    }
+
+    let maxShared = 0;
+    let maxJaccard = 0;
+    let sharedSet = new Set();
+
+    items.forEach((d) => {
+      if (!d || !d.tagSet || d.tagSet.size === 0) return;
+      let inter = 0;
+      const curShared = [];
+      trackTags.forEach((tg) => {
+        if (d.tagSet.has(tg)) {
+          inter += 1;
+          curShared.push(tg);
+        }
+      });
+      const union = trackTags.size + d.tagSet.size - inter;
+      const jacc = union > 0 ? inter / union : 0;
+      if (inter > maxShared) maxShared = inter;
+      if (jacc > maxJaccard) maxJaccard = jacc;
+      curShared.forEach((tg) => sharedSet.add(tg));
+    });
+
+    if (maxShared >= 2 || maxJaccard >= 0.50) {
+      return { level: 'high_sim', maxShared, maxJaccard, sharedTags: Array.from(sharedSet) };
+    }
+    if (maxShared === 1) {
+      return { level: 'mid_sim', maxShared, maxJaccard, sharedTags: Array.from(sharedSet) };
+    }
+    return { level: 'none', maxShared: 0, maxJaccard: 0, sharedTags: [] };
+  }
+
+  // 段階的フィルタ（exactは絶対に緩和しない）
+  // Tier 0: exact + same_artist + high_sim を除外
+  // Tier 1: (mid_sim減点を緩めるだけで対象はTier0と同じ)
+  // Tier 2: high_sim 除外を解除（exact + same_artist は除外維持）
+  // Tier 3: same_artist 除外も解除（exact のみ厳格除外維持）
+  function filterPoolByDislikeTier(candidates, profile, minRequired) {
+    const exactExcluded = [];
+    const sameArtistExcluded = [];
+    const highSimExcluded = [];
+    const midSimCandidates = [];
+    const cleanCandidates = [];
+
+    candidates.forEach((t) => {
+      const rel = evaluateDislikeRelation(t, profile);
+      if (rel.level === 'exact') exactExcluded.push(t);
+      else if (rel.level === 'same_artist') sameArtistExcluded.push(t);
+      else if (rel.level === 'high_sim') highSimExcluded.push(t);
+      else if (rel.level === 'mid_sim') midSimCandidates.push(t);
+      else cleanCandidates.push(t);
+    });
+
+    const need = Math.max(1, minRequired || 1);
+    const tier0 = cleanCandidates.concat(midSimCandidates);
+    let selected = tier0;
+    let relaxedTier = 0;
+
+    if (cleanCandidates.length < need && tier0.length >= need) {
+      selected = tier0;
+      relaxedTier = 1; // 中類似の減点を緩める
+    } else if (tier0.length < need) {
+      const tier2 = tier0.concat(highSimExcluded);
+      if (tier2.length >= need) {
+        selected = tier2;
+        relaxedTier = 2; // 高類似除外を解除
+      } else {
+        selected = tier2.concat(sameArtistExcluded);
+        relaxedTier = 3; // 同一アーティスト除外も解除（exact本人は絶対除外維持）
       }
+    }
+
+    return {
+      pool: selected,
+      relaxedTier,
+      stats: {
+        exactExcluded: exactExcluded.length,
+        sameArtistExcluded: sameArtistExcluded.length,
+        highSimExcluded: highSimExcluded.length,
+        midSimCount: midSimCandidates.length,
+        skippedTotal: exactExcluded.length + sameArtistExcluded.length + highSimExcluded.length
+      }
+    };
+  }
+
+  function computeCommonPenalties(track, profile, chosenTracks, relaxedTier) {
+    let penalty = 0;
+    const tier = Number(relaxedTier) || 0;
+    if (profile) {
+      const rel = evaluateDislikeRelation(track, profile);
+      if (rel.level === 'exact') {
+        penalty += 500;
+      } else if (rel.level === 'same_artist') {
+        penalty += (tier >= 3 ? 25 : 140);
+      } else if (rel.level === 'high_sim') {
+        penalty += (tier >= 2 ? 18 : 90);
+      } else if (rel.level === 'mid_sim') {
+        // ユーザーが刻印/liked_quietで高く評価したタグが1つ偶然被っただけなら全滅しないよう控えめ配慮
+        const sharedTag = rel.sharedTags[0];
+        const strongPos = sharedTag && profile.positiveTagWeights && (profile.positiveTagWeights[sharedTag] || 0) >= 3.0;
+        if (tier >= 1) {
+          penalty += strongPos ? 3.5 : 6.0;
+        } else {
+          penalty += strongPos ? 7.5 : 14.5;
+        }
+      }
+
       if (profile.recent14Ids.has(track.id) || profile.recent14YtIds.has(track.youtubeId)) {
         penalty += 50;
       }
       const ak = getArtistKey(track);
-      if (ak && profile.dislikedArtists && profile.dislikedArtists.has(ak)) {
-        penalty += 12;
-      }
       const stampedCount = (ak && profile.stampedArtists[ak]) || 0;
       if (stampedCount > 0) {
         penalty += Math.min(10, 4.0 + stampedCount * 1.5);
-      }
-      // 穏やかなタグマイナス重み（ジャンル全滅を防ぐため1曲あたり最大 -2.8 でクランプ）
-      if (profile.dislikedTagPenalties && Array.isArray(track.tags)) {
-        let negTagSum = 0;
-        track.tags.forEach((tg) => {
-          negTagSum += (profile.dislikedTagPenalties[tg] || 0);
-        });
-        if (negTagSum > 0) {
-          penalty += Math.min(2.8, negTagSum);
-        }
       }
     }
 
@@ -436,8 +558,8 @@
     return slice[0];
   }
 
-  function scoreForSlot(slotIdx, track, profile, chosenTracks, influenceMult, rng, hasCreatorPool) {
-    const commonPenalty = computeCommonPenalties(track, profile, chosenTracks);
+  function scoreForSlot(slotIdx, track, profile, chosenTracks, influenceMult, rng, hasCreatorPool, relaxedTier) {
+    const commonPenalty = computeCommonPenalties(track, profile, chosenTracks, relaxedTier);
     const aff = computeTagAffinity(track, profile);
     const jitter = rng() * 1.2;
     let score = jitter - commonPenalty;
@@ -548,13 +670,17 @@
       profile.dislikedYtIds.forEach((yt) => excludedYtIds.add(yt));
     }
 
-    const available = pool.filter((t) => {
+    // まず再生エラー除外と完全一致dislikeを除外
+    const nonExactPool = pool.filter((t) => {
       if (!t || !t.youtubeId) return false;
       if (excludedIds.has(t.id) || excludedYtIds.has(t.youtubeId)) return false;
       return true;
     });
 
-    const workingPool = available.length >= 3 ? available : pool.slice();
+    // dislike類似曲（同一アーティスト・高類似）を段階的フィルタで強く除外（main/sub/spice/fallback全共通）
+    const filtered = filterPoolByDislikeTier(nonExactPool, profile, 3);
+    const workingPool = filtered.pool.length >= 1 ? filtered.pool : nonExactPool;
+    const relaxedTier = filtered.relaxedTier;
     const hasCreatorPool = workingPool.some((t) => t.origin === 'creator' && !profile.recent14YtIds.has(t.youtubeId));
 
     const chosen = [];
@@ -564,7 +690,7 @@
       const rng = createRng(`yugen|${dateKey}|nonce:${rerollNonce}|slot:${slotIdx}`);
       const scored = workingPool
         .filter((t) => !chosen.some((c) => c.youtubeId === t.youtubeId || c.id === t.id))
-        .map((t) => scoreForSlot(slotIdx, t, profile, chosen, influenceMult, rng, hasCreatorPool));
+        .map((t) => scoreForSlot(slotIdx, t, profile, chosen, influenceMult, rng, hasCreatorPool, relaxedTier));
 
       slotScoredLists[slotIdx] = scored.slice().sort((a, b) => b.score - a.score);
 
@@ -597,9 +723,20 @@
         }));
     });
 
+    const exactCount = (profile && profile.dislikedYtIds) ? profile.dislikedYtIds.size : 0;
+    const dislikeStats = {
+      exactExcluded: exactCount,
+      sameArtistExcluded: filtered.stats.sameArtistExcluded,
+      highSimExcluded: filtered.stats.highSimExcluded,
+      midSimPenalized: filtered.stats.midSimCount,
+      skippedTotal: exactCount + filtered.stats.sameArtistExcluded + filtered.stats.highSimExcluded,
+      relaxedTier
+    };
+
     return {
       tracks: chosen,
       fallbackCandidates,
+      dislikeStats,
       dateKey,
       rerollNonce
     };
@@ -635,22 +772,27 @@
       profile.dislikedYtIds.forEach((yt) => hardExcludeYtIds.add(yt));
     }
 
-    // 厳格除外（通常3曲・dislike・再生エラー）を適用
+    // 厳格除外（通常3曲・完全一致dislike・再生エラー）
     const nonHardExcluded = pool.filter((t) => {
       if (!t || !t.youtubeId) return false;
       if (hardExcludeIds.has(String(t.id)) || hardExcludeYtIds.has(String(t.youtubeId))) return false;
       return true;
     });
 
+    // dislike類似曲（同一アーティスト・高類似）の段階的除外をボーナス枠＆予備候補にも同一適用
+    const simFiltered = filterPoolByDislikeTier(nonHardExcluded, profile, 1);
+    const simSafePool = simFiltered.pool.length > 0 ? simFiltered.pool : nonHardExcluded;
+    const bonusRelaxedTier = simFiltered.relaxedTier;
+
     // まず直近14日既聴も除外し、枯渇した場合のみ直近14日ルールを段階的に緩和（今夜の3曲とdislikeは維持）
-    const freshCandidates = nonHardExcluded.filter((t) => {
+    const freshCandidates = simSafePool.filter((t) => {
       if (!profile) return true;
       if (profile.recent14Ids && profile.recent14Ids.has(String(t.id))) return false;
       if (profile.recent14YtIds && profile.recent14YtIds.has(String(t.youtubeId))) return false;
       return true;
     });
 
-    const candidateList = freshCandidates.length > 0 ? freshCandidates : nonHardExcluded;
+    const candidateList = freshCandidates.length > 0 ? freshCandidates : simSafePool;
     if (candidateList.length === 0) {
       return { track: null, bonusFallbackCandidates: [], dateKey };
     }
@@ -663,6 +805,7 @@
     const scored = candidateList.map((track) => {
       const aff = computeTagAffinity(track, profile);
       const ak = getArtistKey(track);
+      const rel = evaluateDislikeRelation(track, profile);
       const unexploredHits = (profile && profile.unexploredTags && Array.isArray(track.tags))
         ? track.tags.filter((tg) => profile.unexploredTags.has(tg))
         : [];
@@ -685,14 +828,15 @@
       score += Math.min(4.4, unexploredHits.length * 2.2);
 
       if (ak && regularArtists.has(ak)) score -= 20;
-      if (profile && ak && profile.dislikedArtists && profile.dislikedArtists.has(ak)) score -= 12;
+      if (rel.level === 'same_artist') score -= (bonusRelaxedTier >= 3 ? 25 : 140);
+      else if (rel.level === 'high_sim') score -= (bonusRelaxedTier >= 2 ? 18 : 90);
+      else if (rel.level === 'mid_sim') {
+        const sharedTag = rel.sharedTags[0];
+        const strongPos = sharedTag && profile.positiveTagWeights && (profile.positiveTagWeights[sharedTag] || 0) >= 3.0;
+        score -= (bonusRelaxedTier >= 1 ? (strongPos ? 3.5 : 6.0) : (strongPos ? 7.5 : 14.5));
+      }
       if (profile && ak && profile.stampedArtists && profile.stampedArtists[ak]) {
         score -= Math.min(8, 3.0 + profile.stampedArtists[ak]);
-      }
-      if (profile && profile.dislikedTagPenalties && Array.isArray(track.tags)) {
-        let neg = 0;
-        track.tags.forEach((tg) => { neg += (profile.dislikedTagPenalties[tg] || 0); });
-        score -= Math.min(2.8, neg);
       }
 
       return { track, score };
@@ -730,6 +874,7 @@
     buildPreferenceProfile,
     mergeCandidatePool,
     pickDailyThree,
-    pickBonusTrack
+    pickBonusTrack,
+    evaluateDislikeRelation
   };
 })();

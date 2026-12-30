@@ -3415,26 +3415,86 @@ body.theme-futuristic .letter-reason-line {
 }
 .btn-zero-like {
   width: 100%;
-  border: 1px solid rgba(244, 213, 122, 0.65);
+  border: 1px solid #B67D1B;
   border-radius: 12px;
   padding: 12px 14px;
+  font-size: 0.85rem;
+  font-weight: 800;
+  cursor: pointer;
+  color: #1F1304;
+  background: linear-gradient(135deg, #FCE39E 0%, #D89D32 100%);
+  box-shadow: 0 4px 14px rgba(182, 125, 27, 0.24);
+  transition: transform 0.12s ease, filter 0.15s ease;
+}
+.btn-zero-like:hover { filter: brightness(1.04); }
+.btn-zero-like:active { transform: scale(0.98); filter: brightness(0.96); }
+
+/* ライト系（森と木 / 可愛らしい）でもコントラスト比 7.5:1 以上を保証 */
+.btn-zero-dislike {
+  width: 100%;
+  border: 1.5px solid #D4586A;
+  border-radius: 12px;
+  padding: 11px 14px;
   font-size: 0.84rem;
   font-weight: 800;
   cursor: pointer;
-  color: #221606;
-  background: linear-gradient(135deg, #FCE5A2, #D8A43C);
+  color: #8F172A;
+  background: #FFF0F2;
+  transition: transform 0.12s ease, background 0.15s ease;
 }
-.btn-zero-dislike {
+.btn-zero-dislike:hover { background: #FFE0E5; }
+.btn-zero-dislike:active { transform: scale(0.98); background: #F8CBD3; }
+
+body.theme-cute .btn-zero-dislike {
+  color: #8C142B;
+  background: #FFEBF0;
+  border-color: #D44F6B;
+}
+body.theme-cute .btn-zero-dislike:hover { background: #FFD8E2; }
+body.theme-cute .btn-zero-dislike:active { background: #F9C3D2; }
+
+body.theme-futuristic .btn-zero-dislike,
+body.mode-creator .btn-zero-dislike {
+  color: #FFE8EC;
+  background: #541722;
+  border-color: #E36B7E;
+}
+body.theme-futuristic .btn-zero-dislike:hover,
+body.mode-creator .btn-zero-dislike:hover { background: #691D2B; }
+body.theme-futuristic .btn-zero-dislike:active,
+body.mode-creator .btn-zero-dislike:active { background: #44121B; }
+
+/* 0タップモーダル内の「判断をスキップして閉じる」も全テーマで高コントラスト確保 */
+.btn-zero-skip {
   width: 100%;
-  border: 1px solid rgba(224, 108, 108, 0.52);
+  border: 1px solid rgba(74, 58, 42, 0.28);
   border-radius: 12px;
-  padding: 11px 14px;
-  font-size: 0.82rem;
+  padding: 10px 14px;
+  font-size: 0.8rem;
   font-weight: 800;
   cursor: pointer;
-  color: #FFD7D7;
-  background: rgba(196, 62, 62, 0.22);
+  color: #3A2E24;
+  background: #F1EAE0;
+  transition: transform 0.12s ease, background 0.15s ease;
 }
+.btn-zero-skip:hover { background: #E7DDD0; }
+.btn-zero-skip:active { transform: scale(0.98); }
+
+body.theme-cute .btn-zero-skip {
+  color: #54213B;
+  background: #FCEAF2;
+  border-color: rgba(176, 66, 118, 0.34);
+}
+body.theme-cute .btn-zero-skip:hover { background: #F8D9E8; }
+
+body.theme-futuristic .btn-zero-skip,
+body.mode-creator .btn-zero-skip {
+  color: #E4EEFF;
+  background: #1C2740;
+  border-color: rgba(148, 179, 214, 0.38);
+}
+body.theme-futuristic .btn-zero-skip:hover,
+body.mode-creator .btn-zero-skip:hover { background: #263455; }
 
 /* 耳の傾向パネル内のフィードバック見直し・解除リスト */
 .fb-manage-list {
