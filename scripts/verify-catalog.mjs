@@ -197,6 +197,16 @@ async function main() {
   }
   console.log(`✅ スキーマ検証 OK: ${entries.length} 曲`);
 
+  const over6Min = entries.filter((e) => Number(e.duration) > 360);
+  if (over6Min.length > 0) {
+    console.warn(`⚠️ 曲尺360秒（6分）超のため通常選曲対象外: ${over6Min.length} 曲`);
+    over6Min.forEach((e) => {
+      const mm = Math.floor(e.duration / 60);
+      const ss = String(e.duration % 60).padStart(2, '0');
+      console.warn(`  - ${e.id} | ${e.artistName} - ${e.title} (${e.duration}s / ${mm}:${ss})`);
+    });
+  }
+
   if (schemaOnly) return;
 
   console.log('🌐 YouTube oEmbed 実在・埋め込み検証中...');

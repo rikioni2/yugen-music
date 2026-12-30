@@ -12,6 +12,8 @@
   const ALL_TAGS = GENRE_TAGS.concat(MOOD_TAGS);
   const YT_ID_RE = /^[A-Za-z0-9_-]{11}$/;
   const FOURTEEN_DAYS_MS = 14 * 24 * 60 * 60 * 1000;
+  const MAX_DURATION_SEC = 360; // 全枠の通常選出上限：6分（360秒）以下
+  const MIN_RECOMMENDED_DURATION_SEC = 90; // 推奨下限：90秒以上（不足時のみ緩和）
 
   const ORIGIN_LABELS = {
     famous: '名曲',
@@ -440,6 +442,31 @@
     return { level: 'none', maxShared: 0, maxJaccard: 0, sharedTags: [] };
   }
 
+  function isWithinDurationLimit(track) {
+    if (!track) return false;
+    const dur = Number(track.duration);
+    if (!Number.isFinite(dur) || dur <= 0) return true;
+    return dur <= MAX_DURATION_SEC;
+  }
+
+  // 曲尺フィルタ：まず 90〜360秒を優先、不足時のみ90秒未満へ緩和（360秒超は通常選出しない）
+  // 360秒以下そのものが minRequired 未満で停止する恐れがある場合のみ安全退避
+  function filterPoolByDuration(candidates, minRequired) {
+    const need = Math.max(1, minRequired || 1);
+    const list = Array.isArray(candidates) ? candidates : [];
+    const withinMax = list.filter((t) => isWithinDurationLimit(t));
+    const overMaxCount = list.length - withinMax.length;
+
+    const preferred = withinMax.filter((t) => (Number(t.duration) || 180) >= MIN_RECOMMENDED_DURATION_SEC);
+    if (preferred.length >= need) {
+      return { pool: preferred, overMaxCount, relaxedMin: false, emergencyFallback: false };
+    }
+    if (withinMax.length >= need) {
+      return { pool: withinMax, overMaxCount, relaxedMin: true, emergencyFallback: false };
+    }
+    return { pool: list, overMaxCount, relaxedMin: true, emergencyFallback: true };
+  }
+
   // 段階的フィルタ（exactは絶対に緩和しない）
   // Tier 0: exact + same_artist + high_sim を除外
   // Tier 1: (mid_sim減点を緩めるだけで対象はTier0と同じ)
@@ -677,9 +704,13 @@
       return true;
     });
 
+    // 全枠 6分（360秒）以下・推奨90秒以上フィルタ（カタログ本体は削除せず選出段で制御）
+    const durFiltered = filterPoolByDuration(nonExactPool, 3);
+    const durationSafePool = durFiltered.pool;
+
     // dislike類似曲（同一アーティスト・高類似）を段階的フィルタで強く除外（main/sub/spice/fallback全共通）
-    const filtered = filterPoolByDislikeTier(nonExactPool, profile, 3);
-    const workingPool = filtered.pool.length >= 1 ? filtered.pool : nonExactPool;
+    const filtered = filterPoolByDislikeTier(durationSafePool, profile, 3);
+    const workingPool = filtered.pool.length >= 1 ? filtered.pool : durationSafePool;
     const relaxedTier = filtered.relaxedTier;
     const hasCreatorPool = workingPool.some((t) => t.origin === 'creator' && !profile.recent14YtIds.has(t.youtubeId));
 
@@ -730,6 +761,7 @@
       highSimExcluded: filtered.stats.highSimExcluded,
       midSimPenalized: filtered.stats.midSimCount,
       skippedTotal: exactCount + filtered.stats.sameArtistExcluded + filtered.stats.highSimExcluded,
+      durationExcluded: durFiltered.overMaxCount,
       relaxedTier
     };
 
@@ -779,9 +811,13 @@
       return true;
     });
 
+    // ボーナス枠＆予備候補にも 6分（360秒）以下フィルタを同一適用
+    const durFiltered = filterPoolByDuration(nonHardExcluded, 1);
+    const durationSafePool = durFiltered.pool;
+
     // dislike類似曲（同一アーティスト・高類似）の段階的除外をボーナス枠＆予備候補にも同一適用
-    const simFiltered = filterPoolByDislikeTier(nonHardExcluded, profile, 1);
-    const simSafePool = simFiltered.pool.length > 0 ? simFiltered.pool : nonHardExcluded;
+    const simFiltered = filterPoolByDislikeTier(durationSafePool, profile, 1);
+    const simSafePool = simFiltered.pool.length > 0 ? simFiltered.pool : durationSafePool;
     const bonusRelaxedTier = simFiltered.relaxedTier;
 
     // まず直近14日既聴も除外し、枯渇した場合のみ直近14日ルールを段階的に緩和（今夜の3曲とdislikeは維持）
@@ -870,6 +906,9 @@
     MOOD_TAGS,
     ORIGIN_LABELS,
     SLOT_DEFS,
+    MAX_DURATION_SEC,
+    MIN_RECOMMENDED_DURATION_SEC,
+    isWithinDurationLimit,
     getDeliveryDateKey,
     buildPreferenceProfile,
     mergeCandidatePool,

@@ -14,6 +14,7 @@
   const TRACK_FEEDBACK_STORAGE_KEY = 'yugen_track_feedback_v1';
   const BONUS_ENVELOPE_STORAGE_KEY = 'yugen_bonus_envelope_v1';
   const BONUS_TRACK_HISTORY_KEY = 'yugen_bonus_track_ids_v1';
+  const PLAYER_VISUAL_MODE_KEY = 'yugen_player_visual_mode';
   const REGULAR_SLOTS = ['メイン枠', 'サブ枠', 'スパイス枠'];
   const MAX_ERROR_AUTO_RETRIES = 3;
   const isDebugMode = (() => {
@@ -180,6 +181,20 @@
     } catch (_) {}
   }
 
+  function loadPlayerVisualMode() {
+    try {
+      const v = localStorage.getItem(PLAYER_VISUAL_MODE_KEY);
+      if (v === 'compact' || v === 'expanded' || v === 'pixel') return v;
+    } catch (_) {}
+    return 'compact';
+  }
+
+  function savePlayerVisualMode(mode) {
+    try {
+      localStorage.setItem(PLAYER_VISUAL_MODE_KEY, mode);
+    } catch (_) {}
+  }
+
   function getDeliveryDateKeyNow() {
     if (REC && typeof REC.getDeliveryDateKey === 'function') {
       return REC.getDeliveryDateKey();
@@ -294,7 +309,9 @@
     player: {
       track: null,
       mode: 'youtube',
-      mvExpanded: false,
+      visualMode: loadPlayerVisualMode(),
+      lastMvMode: loadPlayerVisualMode() === 'expanded' ? 'expanded' : 'compact',
+      mvExpanded: loadPlayerVisualMode() === 'expanded',
       blindMode: false,
       revealed: false,
       playing: false,
@@ -482,6 +499,19 @@
   });
 
   const fmtTime = (s) => `${Math.floor(s / 60)}:${String(Math.floor(s) % 60).padStart(2, '0')}`;
+  const fmtTimePadded = (s) => {
+    const n = Math.max(0, Math.floor(Number(s) || 0));
+    return `${String(Math.floor(n / 60)).padStart(2, '0')}:${String(n % 60).padStart(2, '0')}`;
+  };
+
+  function buildLyricsSearchUrl(track) {
+    if (!track) return '';
+    const title = String(track.title || '').trim();
+    const artist = String(track.artistName || track.artist || '').trim();
+    if (!title) return '';
+    const q = [title, artist, '歌詞'].filter(Boolean).join(' ');
+    return `https://www.google.com/search?q=${encodeURIComponent(q)}`;
+  }
 
   function esc(str) {
     return String(str == null ? '' : str)
@@ -1833,6 +1863,9 @@
     document.querySelectorAll('.theme-btn').forEach((b) => {
       b.classList.toggle('active', b.dataset.theme === state.theme);
     });
+    if (window.YugenPixelScene && typeof window.YugenPixelScene.setTheme === 'function') {
+      window.YugenPixelScene.setTheme(state.theme);
+    }
   }
 
   function getNext21JstDiffSeconds() {
@@ -2061,14 +2094,21 @@
 
     const originKey = (track.origin === 'famous' || track.origin === 'creator') ? track.origin : 'global';
     const originLabel = track.originLabel || (originKey === 'famous' ? '名曲' : (originKey === 'creator' ? 'インディーズ投稿' : '世界の良曲'));
+    const durBadgeText = track.duration ? `⏱ 約 ${fmtTimePadded(track.duration)}` : '';
     const originMetaHtml = `
       <div class="letter-origin-row">
         <span class="origin-badge origin-${originKey}">${esc(originLabel)}</span>
+        ${durBadgeText ? `<span class="letter-duration-pill">${esc(durBadgeText)}</span>` : ''}
         ${track.region ? `<span class="letter-tag-pill">${esc(track.region)}${track.era ? ' / ' + esc(track.era) : ''}</span>` : ''}
       </div>
     `;
     const reasonHtml = track.recommendReason
       ? `<div class="letter-reason-line">✦ ${esc(track.recommendReason)}</div>`
+      : '';
+    const lyricsUrl = buildLyricsSearchUrl(track);
+    // 将来クリエイター許諾済み歌詞（track.lyrics）がある場合のみアプリ内表示へ拡張可。通常曲は安全な外部検索リンクのみ表示
+    const lyricsAuxHtml = lyricsUrl
+      ? `<div class="letter-aux-row"><a class="letter-lyrics-link" href="${esc(lyricsUrl)}" target="_blank" rel="noopener noreferrer">🔎 歌詞を探す ↗</a></div>`
       : '';
 
     const slotDisplay = track.slotLabel || track.slot || '本日の1曲';
@@ -2097,6 +2137,7 @@
         <div class="letter-tags-row">${tagsHtml}</div>
         <div class="letter-note-box ${isDefaultNote ? 'is-default-note' : ''}">${esc(noteText)}</div>
         <div class="letter-sil-wrap">${silSvg}</div>
+        ${lyricsAuxHtml}
       </div>
 
       <div class="letter-actions">
@@ -2192,6 +2233,7 @@
 
       modal.classList.remove('is-prewarming');
       window.YugenVisuals.startFluid(state.theme);
+      applyMvSizeUI();
 
       clearTimeout(state.player.muteCheckTimer);
       state.player.muteCheckTimer = setTimeout(() => {
@@ -3306,15 +3348,45 @@
   }
 
   function applyMvSizeUI() {
+    const mode = state.player.visualMode || 'compact';
+    const isPixel = mode === 'pixel';
+    const isExpanded = mode === 'expanded';
+    state.player.mvExpanded = isExpanded;
+
+    const stageWrap = document.getElementById('mediaStageWrap');
+    const pixelWrap = document.getElementById('pixelSceneWrap');
     const host = document.getElementById('ytPlayerHost');
-    const btn = document.getElementById('mvSizeToggleBtn');
-    if (host) {
-      host.classList.toggle('is-compact', !state.player.mvExpanded);
-      host.classList.toggle('is-expanded', !!state.player.mvExpanded);
+    const mvBtn = document.getElementById('mvSizeToggleBtn');
+    const pixelBtn = document.getElementById('pixelModeToggleBtn');
+    const playerModal = document.getElementById('playerModal');
+    const isPlayerVisible = !!(playerModal && playerModal.classList.contains('open') && !playerModal.classList.contains('is-prewarming'));
+
+    if (stageWrap) {
+      stageWrap.classList.toggle('is-pixel-mode', isPixel);
     }
-    if (btn) {
-      btn.style.display = state.player.mode === 'youtube' ? '' : 'none';
-      btn.textContent = state.player.mvExpanded ? 'コンパクト表示' : 'MVを拡大';
+    if (pixelWrap) {
+      pixelWrap.classList.toggle('is-hidden', !isPixel);
+    }
+    if (host) {
+      host.classList.toggle('is-compact', !isExpanded && !isPixel);
+      host.classList.toggle('is-expanded', isExpanded);
+      host.classList.toggle('is-pixel-mini', isPixel);
+    }
+    if (mvBtn) {
+      mvBtn.style.display = state.player.mode === 'youtube' ? '' : 'none';
+      mvBtn.textContent = isExpanded ? 'コンパクト表示' : 'MVを拡大';
+    }
+    if (pixelBtn) {
+      pixelBtn.classList.toggle('is-pixel-active', isPixel);
+      pixelBtn.textContent = isPixel ? '🎨 ピクセル中' : '🎨 ピクセル風景';
+    }
+
+    if (window.YugenPixelScene) {
+      if (isPixel && isPlayerVisible) {
+        window.YugenPixelScene.start(state.theme);
+      } else {
+        window.YugenPixelScene.stop();
+      }
     }
   }
 
@@ -3474,6 +3546,7 @@
       const eligible = pool.filter((cand) => {
         if (!cand || !cand.youtubeId) return false;
         if (excludeIds.has(cand.id) || excludeYtIds.has(cand.youtubeId) || activeYtSet.has(cand.youtubeId)) return false;
+        if (typeof REC.isWithinDurationLimit === 'function' && !REC.isWithinDurationLimit(cand)) return false;
         const rel = typeof REC.evaluateDislikeRelation === 'function' ? REC.evaluateDislikeRelation(cand, profile) : { level: 'none' };
         return rel.level !== 'exact';
       });
@@ -3585,8 +3658,19 @@
     const titleEl = document.getElementById('playerTitle');
     const subEl = document.getElementById('playerSub');
     const revBtn = document.getElementById('revealToggleBtn');
+    const lyricsLink = document.getElementById('playerLyricsLink');
 
     const isBlindHidden = state.player.blindMode && !state.player.revealed;
+
+    if (lyricsLink) {
+      const url = buildLyricsSearchUrl(t);
+      if (isBlindHidden || !url) {
+        lyricsLink.classList.add('is-hidden');
+      } else {
+        lyricsLink.href = url;
+        lyricsLink.classList.remove('is-hidden');
+      }
+    }
 
     if (titleEl) {
       titleEl.classList.toggle('is-blind', isBlindHidden);
@@ -3637,7 +3721,8 @@
     state.player.playing = false;
     state.player.hasStartedPlaying = false;
     state.player.mode = 'youtube';
-    state.player.mvExpanded = false;
+    state.player.visualMode = loadPlayerVisualMode();
+    state.player.mvExpanded = state.player.visualMode === 'expanded';
     state.player.blindMode = !!opts.blindMode;
     state.player.revealed = !opts.blindMode;
     state.player.prewarmMuted = !!opts.prewarmMuted;
@@ -3854,6 +3939,9 @@
     flashKizamuZone('tap-flash', 150);
 
     window.YugenSound.playKizamu();
+    if (window.YugenPixelScene && typeof window.YugenPixelScene.pulse === 'function') {
+      window.YugenPixelScene.pulse('tap');
+    }
     vibrateSafe(15);
 
     const x = clientX || window.innerWidth / 2;
@@ -3911,6 +3999,9 @@
 
     window.YugenVisuals.setHoldPoint(hold.x, hold.y, true);
     window.YugenSound.playKizamuHoldTick(hold.tickCount);
+    if (window.YugenPixelScene && typeof window.YugenPixelScene.pulse === 'function') {
+      window.YugenPixelScene.pulse('hold');
+    }
     vibrateSafe(8);
 
     if (state.player.taps.length >= MAX_TAPS) {
@@ -4007,6 +4098,9 @@
       flashKizamuZone('hold-release-flash', 260);
       window.YugenVisuals.burstHoldRelease(hx, hy);
       window.YugenSound.playKizamuHoldRelease();
+      if (window.YugenPixelScene && typeof window.YugenPixelScene.pulse === 'function') {
+        window.YugenPixelScene.pulse('burst');
+      }
       vibrateSafe([18, 25, 35]);
     }
   }
@@ -4039,6 +4133,9 @@
     if (unmuteBtn) unmuteBtn.classList.add('is-hidden');
     window.YugenSound.stopDemoLoop();
     window.YugenVisuals.stopFluid();
+    if (window.YugenPixelScene && typeof window.YugenPixelScene.stop === 'function') {
+      window.YugenPixelScene.stop();
+    }
     destroyYouTubePlayer();
     const modal = document.getElementById('playerModal');
     if (modal) {
@@ -4598,7 +4695,21 @@
       return;
     }
     if (action === 'toggle-mv-size') {
-      state.player.mvExpanded = !state.player.mvExpanded;
+      const next = state.player.visualMode === 'expanded' ? 'compact' : 'expanded';
+      state.player.visualMode = next;
+      state.player.lastMvMode = next;
+      savePlayerVisualMode(next);
+      applyMvSizeUI();
+      return;
+    }
+    if (action === 'toggle-pixel-mode') {
+      if (state.player.visualMode === 'pixel') {
+        state.player.visualMode = state.player.lastMvMode || 'compact';
+      } else {
+        state.player.lastMvMode = state.player.visualMode === 'expanded' ? 'expanded' : 'compact';
+        state.player.visualMode = 'pixel';
+      }
+      savePlayerVisualMode(state.player.visualMode);
       applyMvSizeUI();
       return;
     }
