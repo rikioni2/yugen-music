@@ -3133,3 +3133,181 @@ body.theme-futuristic .kansei-card .rank-emblem.rank-silver { color: #DCE9F9; }
 .codex-hint-line:empty {
   display: none;
 }
+
+/* =========================================================
+   v18: ハイブリッド推薦 UI（出典バッジ・推薦理由・好みの種・エラー救済・検証バー）
+   ========================================================= */
+.letter-origin-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 6px 0 2px;
+}
+.origin-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-size: 0.62rem;
+  font-weight: 800;
+  padding: 2px 8px;
+  border-radius: 999px;
+  letter-spacing: 0.04em;
+  white-space: nowrap;
+}
+.origin-badge.origin-famous {
+  background: rgba(212, 165, 68, 0.16);
+  color: #B47B1B;
+  border: 1px solid rgba(212, 165, 68, 0.48);
+}
+.origin-badge.origin-global {
+  background: rgba(68, 138, 176, 0.14);
+  color: #2A6E94;
+  border: 1px solid rgba(68, 138, 176, 0.42);
+}
+.origin-badge.origin-creator {
+  background: rgba(154, 92, 212, 0.15);
+  color: #743FA8;
+  border: 1px solid rgba(154, 92, 212, 0.44);
+}
+body.theme-futuristic .origin-badge.origin-famous { color: #F7D88A; }
+body.theme-futuristic .origin-badge.origin-global { color: #8DD7FF; }
+body.theme-futuristic .origin-badge.origin-creator { color: #D7A8FF; }
+
+.letter-reason-line {
+  margin: 6px 0 8px;
+  padding: 6px 10px;
+  border-radius: 9px;
+  font-size: 0.72rem;
+  font-weight: 700;
+  line-height: 1.45;
+  color: var(--primary);
+  background: rgba(200, 138, 59, 0.09);
+  border-left: 3px solid var(--accent);
+}
+body.theme-futuristic .letter-reason-line {
+  background: rgba(0, 229, 255, 0.08);
+}
+
+/* 好みの種（任意・最大3タグ） */
+.seed-tags-box {
+  margin-top: 10px;
+  padding: 9px 10px;
+  border-radius: 10px;
+  background: rgba(8, 10, 18, 0.42);
+  border: 1px solid rgba(212, 175, 55, 0.26);
+}
+.seed-tags-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.seed-tags-title {
+  font-size: 0.71rem;
+  font-weight: 800;
+  color: #FFF4D4;
+}
+.seed-tags-sub {
+  font-size: 0.64rem;
+  color: #D9CCA8;
+  margin-left: 6px;
+}
+.seed-tags-body {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px dashed rgba(212, 175, 55, 0.24);
+}
+.seed-tags-body.is-collapsed {
+  display: none;
+}
+.seed-tags-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+.seed-tag-chip {
+  border-radius: 999px;
+  padding: 4px 9px;
+  font-size: 0.65rem;
+  font-weight: 700;
+  cursor: pointer;
+  background: rgba(255, 255, 255, 0.05);
+  color: #D6C8A5;
+  border: 1px solid rgba(212, 175, 55, 0.25);
+  transition: transform 0.12s ease, background 0.15s ease;
+}
+.seed-tag-chip:active { transform: scale(0.95); }
+.seed-tag-chip.is-selected {
+  background: linear-gradient(135deg, #FCE3A1, #D49C42);
+  color: #221606;
+  border-color: #FFF4C8;
+}
+.seed-tags-note {
+  margin: 7px 0 0;
+  font-size: 0.64rem;
+  line-height: 1.45;
+  color: #C4B796;
+}
+
+/* 再生エラー自動フォールバック後の救済ボックス */
+.player-error-box {
+  margin: 8px 0 4px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: rgba(220, 72, 72, 0.18);
+  border: 1px solid rgba(255, 130, 130, 0.45);
+  color: #FFE4E4;
+  font-size: 0.74rem;
+  line-height: 1.45;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.player-error-box.is-hidden {
+  display: none;
+}
+.player-error-btn {
+  flex-shrink: 0;
+  border: 1px solid rgba(255, 224, 160, 0.65);
+  background: rgba(244, 206, 113, 0.22);
+  color: #FFF4D4;
+  font-size: 0.72rem;
+  font-weight: 800;
+  padding: 6px 11px;
+  border-radius: 999px;
+  cursor: pointer;
+}
+
+/* ?debug=1 検証用バー（通常時は非表示） */
+.debug-rec-bar {
+  margin-top: 12px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  border: 1px dashed var(--accent);
+  background: var(--surface-2);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.debug-rec-bar.is-hidden {
+  display: none;
+}
+.debug-rec-meta {
+  font-size: 0.68rem;
+  color: var(--text-sub);
+  font-weight: 700;
+}
+.debug-rec-btn {
+  border: 1px solid var(--accent);
+  background: var(--surface);
+  color: var(--primary);
+  font-size: 0.72rem;
+  font-weight: 800;
+  padding: 6px 12px;
+  border-radius: 999px;
+  cursor: pointer;
+}

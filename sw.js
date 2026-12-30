@@ -1,4 +1,4 @@
-const CACHE_NAME = 'yugen-music-v17';
+const CACHE_NAME = 'yugen-music-v18';
 const ASSETS = [
   '/',
   '/index.html',
@@ -9,6 +9,7 @@ const ASSETS = [
   '/js/data.js',
   '/js/sound.js',
   '/js/fluid.js',
+  '/js/recommender.js',
   '/js/app.js',
   '/sounds/futuristic-open.mp3',
   '/sounds/futuristic-close.mp3',
@@ -81,8 +82,8 @@ self.addEventListener('fetch', (event) => {
     pathname = new URL(event.request.url).pathname;
   } catch (_) {}
 
-  // manifest.json はアイコン・PWAメタ情報更新を即時反映させるため network-first
-  if (pathname === '/manifest.json') {
+  // manifest.json と data/catalog.json は最新更新を即時反映させるため network-first（失敗時キャッシュ）
+  if (pathname === '/manifest.json' || pathname === '/data/catalog.json') {
     event.respondWith(
       fetch(event.request)
         .then((response) => {

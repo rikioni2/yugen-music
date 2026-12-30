@@ -1,5 +1,6 @@
 (function () {
   const DB = window.YugenDB;
+  const REC = window.YugenRecommender;
   const MAX_BOOST = (DB && DB.MAX_BOOST) || 20;
   const MAX_TAGS = (DB && DB.MAX_TAGS) || 3;
   const MAX_TAPS = 1000; // firestore.rules の taps.size() <= 1000 制約と完全一致
@@ -7,6 +8,16 @@
   const HOLD_TICK_MS = 250;
   const RECORD_SPIN_MS = 1500; // 1.5秒（CSS・JSタイマー・回転音・unMuteを一元管理）
   const PWA_BANNER_DISMISSED_KEY = 'yugen_pwa_banner_dismissed';
+  const SEED_TAGS_STORAGE_KEY = 'yugen_seed_tags';
+  const FAILED_TRACKS_STORAGE_KEY = 'yugen_failed_tracks_by_day';
+  const MAX_ERROR_AUTO_RETRIES = 3;
+  const isDebugMode = (() => {
+    try {
+      return new URLSearchParams(window.location.search).get('debug') === '1';
+    } catch (_) {
+      return false;
+    }
+  })();
   const GENRE_TAGS = (DB && DB.GENRE_TAGS) || [
     'Electronic', 'Rock', 'Lo-Fi', 'Ambient', 'Acoustic', 'Experimental', 'J-Pop', 'IDM'
   ];
@@ -16,11 +27,76 @@
   const PLAY_CONSUME_SEC = 15;
   const DENSITY_BINS = (DB && DB.DENSITY_BINS) || 60;
 
+  function loadSeedTagsFromStorage() {
+    try {
+      const raw = localStorage.getItem(SEED_TAGS_STORAGE_KEY);
+      if (!raw) return [];
+      const parsed = JSON.parse(raw);
+      if (!Array.isArray(parsed)) return [];
+      const allowed = new Set(GENRE_TAGS.concat(MOOD_TAGS));
+      return parsed.filter((t) => allowed.has(t)).slice(0, 3);
+    } catch (_) {
+      return [];
+    }
+  }
+
+  function saveSeedTagsToStorage(tags) {
+    try {
+      localStorage.setItem(SEED_TAGS_STORAGE_KEY, JSON.stringify((tags || []).slice(0, 3)));
+    } catch (_) {}
+  }
+
+  function getDeliveryDateKeyNow() {
+    if (REC && typeof REC.getDeliveryDateKey === 'function') {
+      return REC.getDeliveryDateKey();
+    }
+    const shifted = new Date(Date.now() - 12 * 3600 * 1000);
+    return `${shifted.getUTCFullYear()}-${String(shifted.getUTCMonth() + 1).padStart(2, '0')}-${String(shifted.getUTCDate()).padStart(2, '0')}`;
+  }
+
+  function loadDailyFailedMap(dateKey) {
+    try {
+      const raw = localStorage.getItem(FAILED_TRACKS_STORAGE_KEY);
+      if (!raw) return { ids: [], ytIds: [] };
+      const parsed = JSON.parse(raw);
+      if (!parsed || parsed.dateKey !== dateKey) return { ids: [], ytIds: [] };
+      return {
+        ids: Array.isArray(parsed.ids) ? parsed.ids : [],
+        ytIds: Array.isArray(parsed.ytIds) ? parsed.ytIds : []
+      };
+    } catch (_) {
+      return { ids: [], ytIds: [] };
+    }
+  }
+
+  function recordFailedTrackForDay(dateKey, trackId, youtubeId) {
+    const cur = loadDailyFailedMap(dateKey);
+    if (trackId && !cur.ids.includes(trackId)) cur.ids.push(trackId);
+    if (youtubeId && !cur.ytIds.includes(youtubeId)) cur.ytIds.push(youtubeId);
+    try {
+      localStorage.setItem(FAILED_TRACKS_STORAGE_KEY, JSON.stringify({
+        dateKey,
+        ids: cur.ids.slice(-60),
+        ytIds: cur.ytIds.slice(-60)
+      }));
+    } catch (_) {}
+  }
+
   const state = {
     tab: 'home',
     theme: 'calm',
     influence: 'balanced',
     dailyTracks: JSON.parse(JSON.stringify(window.YUGEN_DATA.dailyTracks)),
+    catalogTracks: [],
+    firestorePublicTracks: [],
+    mergedPoolCount: 0,
+    fallbackCandidates: {},
+    deliveryDateKey: getDeliveryDateKeyNow(),
+    rerollNonce: 0,
+    seedTags: loadSeedTagsFromStorage(),
+    seedTagsOpen: false,
+    failedTrackIdsSession: new Set(),
+    failedYtIdsSession: new Set(),
     revealedTracks: {},
     isOpeningEnvelope: false,
     isSpinningRecord: false,
@@ -82,6 +158,8 @@
       prewarmMuted: false,
       pendingMutedStart: false,
       muteCheckTimer: null,
+      errorRetryCount: 0,
+      playbackFailed: false,
       sec: 0,
       duration: 60,
       listenedSec: 0,
@@ -411,6 +489,18 @@
   function getEnvelopeSilhouetteBins(track) {
     if (Array.isArray(track.bins) && track.bins.length >= 4 && track.bins.some((v) => v > 0)) {
       return track.bins;
+    }
+    if (track.silhouetteHint === 'intro') {
+      return [1.6, 2.7, 3.0, 2.4, 1.9, 1.7, 2.1, 2.3, 1.8, 1.5, 1.9, 2.4, 2.2, 1.7, 1.4, 1.6, 1.3, 1.0, 0.8, 0.5];
+    }
+    if (track.silhouetteHint === 'build') {
+      return [0.4, 0.5, 0.6, 0.8, 0.9, 1.1, 1.3, 1.6, 1.8, 2.1, 2.3, 2.5, 2.8, 3.1, 2.9, 2.4, 1.8, 1.3, 0.9, 0.6];
+    }
+    if (track.silhouetteHint === 'climax') {
+      return [0.5, 0.8, 1.0, 1.4, 1.1, 1.6, 2.2, 2.7, 1.9, 1.5, 2.4, 3.1, 3.2, 2.6, 2.0, 2.8, 2.3, 1.5, 1.0, 0.6];
+    }
+    if (track.silhouetteHint === 'wave') {
+      return [0.6, 1.0, 1.5, 1.9, 1.7, 1.3, 1.6, 2.2, 2.5, 2.1, 1.7, 2.0, 2.4, 2.2, 1.8, 1.5, 1.3, 1.0, 0.8, 0.6];
     }
     if (track.slot === 'スパイス枠') {
       return [0.4, 0.7, 0.5, 1.3, 0.9, 1.9, 1.2, 2.6, 1.6, 2.9, 2.2, 1.1, 1.7, 3.1, 2.4, 1.4, 0.9, 1.5, 1.1, 0.6];
@@ -938,63 +1028,101 @@
     }
   }
 
-  async function loadDailyTracksFromFirestore() {
-    if (!DB || !DB.isAvailable()) return;
-    try {
-      const publicTracks = await DB.getPublicTracks(20);
-      if (!publicTracks || publicTracks.length === 0) return;
+  function getExcludedTrackSets() {
+    const daily = loadDailyFailedMap(state.deliveryDateKey);
+    const excludeIds = new Set(daily.ids);
+    const excludeYtIds = new Set(daily.ytIds);
+    state.failedTrackIdsSession.forEach((id) => excludeIds.add(id));
+    state.failedYtIdsSession.forEach((yt) => excludeYtIds.add(yt));
+    return { excludeIds, excludeYtIds };
+  }
 
-      const base = JSON.parse(JSON.stringify(window.YUGEN_DATA.dailyTracks));
-      const existingPlays = {};
-      state.dailyTracks.forEach((t) => { existingPlays[t.id] = t.playsLeft; });
-
-      const boosted = publicTracks.filter((t) => t.boosted);
-      const newest = publicTracks[0];
-      const usedIds = new Set();
-
-      const pickTrack = (preferredList) => {
-        for (const item of preferredList) {
-          if (item && item.youtubeId && !usedIds.has(item.id)) {
-            usedIds.add(item.id);
-            return item;
-          }
-        }
-        return null;
-      };
-
-      const spicePick = pickTrack([newest].concat(publicTracks));
-      const mainPick = boosted.length > 0 ? pickTrack(boosted) : null;
-      const subPick = publicTracks.length >= 2 ? pickTrack(boosted.concat(publicTracks)) : null;
-
-      const mapping = [mainPick, subPick, spicePick];
-      state.dailyTracks = base.map((slotDefault, idx) => {
-        const picked = mapping[idx];
-        if (!picked) {
-          if (typeof existingPlays[slotDefault.id] === 'number') {
-            slotDefault.playsLeft = existingPlays[slotDefault.id];
-          }
-          return slotDefault;
-        }
-        return {
-          id: picked.id,
-          slot: slotDefault.slot,
-          slotSub: slotDefault.slotSub,
-          icon: slotDefault.icon,
-          title: picked.title,
-          artist: picked.artistName,
-          tags: picked.tags || [],
-          genre: picked.genre,
-          duration: picked.duration || 180,
-          playsLeft: typeof existingPlays[picked.id] === 'number' ? existingPlays[picked.id] : 3,
-          youtubeId: picked.youtubeId,
-          note: picked.note || `${picked.artistName} が登録した注目トラック（${picked.genre}）`
-        };
-      });
-
-      renderEnvelopes();
-    } catch (err) {
-      console.warn('[DailyTracks] Using fallback daily tracks:', err && err.message ? err.message : err);
+  function renderDebugRecBar() {
+    const bar = document.getElementById('debugRecBar');
+    if (!bar) return;
+    if (!isDebugMode) {
+      bar.classList.add('is-hidden');
+      bar.innerHTML = '';
+      return;
     }
+    const creatorCount = state.firestorePublicTracks.length;
+    const catCount = state.catalogTracks.length;
+    bar.classList.remove('is-hidden');
+    bar.innerHTML = `
+      <span class="debug-rec-meta">配信日: ${esc(state.deliveryDateKey)} ｜ 候補 ${state.mergedPoolCount}曲（カタログ${catCount} / 投稿${creatorCount}）｜ #${state.rerollNonce}</span>
+      <button type="button" class="debug-rec-btn" data-action="debug-reroll">🎲 [検証] 3通を引き直す</button>
+    `;
+  }
+
+  function refreshDailyRecommendations(options) {
+    const opts = options || {};
+    if (!REC) return;
+
+    const fallbackBase = JSON.parse(JSON.stringify(window.YUGEN_DATA.dailyTracks));
+    const catalogPool = state.catalogTracks.length > 0 ? state.catalogTracks : fallbackBase;
+    const pool = REC.mergeCandidatePool(catalogPool, state.firestorePublicTracks);
+    state.mergedPoolCount = pool.length;
+    if (pool.length === 0) return;
+
+    const existingPlays = {};
+    if (!opts.resetPlays) {
+      state.dailyTracks.forEach((t) => {
+        if (t && t.id && typeof t.playsLeft === 'number') {
+          existingPlays[t.id] = t.playsLeft;
+        }
+      });
+    }
+
+    const profile = REC.buildPreferenceProfile(state.savedCards, state.seedTags, pool);
+    const { excludeIds, excludeYtIds } = getExcludedTrackSets();
+    const res = REC.pickDailyThree({
+      pool,
+      profile,
+      dateKey: state.deliveryDateKey,
+      excludeIds,
+      excludeYtIds,
+      rerollNonce: state.rerollNonce,
+      influence: state.influence
+    });
+
+    if (res && Array.isArray(res.tracks) && res.tracks.length > 0) {
+      state.dailyTracks = res.tracks.map((picked) => Object.assign({}, picked, {
+        playsLeft: typeof existingPlays[picked.id] === 'number' ? existingPlays[picked.id] : 3
+      }));
+      state.fallbackCandidates = res.fallbackCandidates || {};
+      renderEnvelopes();
+      renderDebugRecBar();
+    }
+  }
+
+  async function loadCatalogTracks() {
+    try {
+      const res = await fetch('/data/catalog.json');
+      if (!res.ok) throw new Error('HTTP ' + res.status);
+      const data = await res.json();
+      if (Array.isArray(data) && data.length > 0) {
+        state.catalogTracks = data;
+      }
+    } catch (err) {
+      console.warn('[Catalog] Failed to load data/catalog.json, using fallback:', err && err.message ? err.message : err);
+    }
+  }
+
+  async function loadDailyTracksFromFirestore() {
+    const tasks = [loadCatalogTracks()];
+    if (DB && DB.isAvailable()) {
+      tasks.push(
+        DB.getPublicTracks(40)
+          .then((list) => {
+            if (Array.isArray(list)) state.firestorePublicTracks = list;
+          })
+          .catch((err) => {
+            console.warn('[DailyTracks] Firestore tracks unavailable:', err && err.message ? err.message : err);
+          })
+      );
+    }
+    await Promise.all(tasks);
+    refreshDailyRecommendations();
   }
 
   async function loadCreatorData() {
@@ -1206,6 +1334,7 @@
       loadCreatorData()
     ]);
 
+    refreshDailyRecommendations();
     if (state.tab === 'creator') renderCreator();
   }
 
@@ -1233,12 +1362,23 @@
 
   function updateCountdown() {
     const el = document.getElementById('countdownPill');
-    if (!el) return;
-    const diff = getNext21JstDiffSeconds();
-    const h = String(Math.floor(diff / 3600)).padStart(2, '0');
-    const m = String(Math.floor((diff % 3600) / 60)).padStart(2, '0');
-    const s = String(diff % 60).padStart(2, '0');
-    el.textContent = `次の封筒まで あと ${h}:${m}:${s}`;
+    if (el) {
+      const diff = getNext21JstDiffSeconds();
+      const h = String(Math.floor(diff / 3600)).padStart(2, '0');
+      const m = String(Math.floor((diff % 3600) / 60)).padStart(2, '0');
+      const s = String(diff % 60).padStart(2, '0');
+      el.textContent = `次の封筒まで あと ${h}:${m}:${s}`;
+    }
+
+    // 21:00 JST 切替を検知したら自動で次の配信日へ更新
+    const nextDateKey = getDeliveryDateKeyNow();
+    if (nextDateKey && state.deliveryDateKey && nextDateKey !== state.deliveryDateKey) {
+      state.deliveryDateKey = nextDateKey;
+      state.rerollNonce = 0;
+      state.revealedTracks = {};
+      refreshDailyRecommendations({ resetPlays: true });
+      showToast('21:00 JST — 新しい3通の封筒が届きました！');
+    }
   }
   setInterval(updateCountdown, 1000);
   updateCountdown();
@@ -1416,6 +1556,18 @@
     const noteText = rawNote || 'クリエイターからのライナーノーツは未登録です。まずは音の手触りに耳を澄ませ、心が動いた瞬間を刻んでみてください。';
     const silSvg = buildSilhouetteSvg(getEnvelopeSilhouetteBins(track), 'letter-' + track.id);
 
+    const originKey = (track.origin === 'famous' || track.origin === 'creator') ? track.origin : 'global';
+    const originLabel = track.originLabel || (originKey === 'famous' ? '名曲' : (originKey === 'creator' ? 'インディーズ投稿' : '世界の良曲'));
+    const originMetaHtml = `
+      <div class="letter-origin-row">
+        <span class="origin-badge origin-${originKey}">${esc(originLabel)}</span>
+        ${track.region ? `<span class="letter-tag-pill">${esc(track.region)}${track.era ? ' / ' + esc(track.era) : ''}</span>` : ''}
+      </div>
+    `;
+    const reasonHtml = track.recommendReason
+      ? `<div class="letter-reason-line">✦ ${esc(track.recommendReason)}</div>`
+      : '';
+
     body.innerHTML = `
       <div class="letter-vinyl-stage" data-action="spin-record-play" title="レコードを回して聴く">
         <div class="letter-vinyl-disc">
@@ -1432,8 +1584,10 @@
           <span class="slot-badge">${esc(track.icon || '♪')} ${esc(track.slot || '本日の1曲')}｜${esc(track.slotSub || '')}</span>
           <span class="plays-left">残り ${track.playsLeft}回</span>
         </div>
+        ${originMetaHtml}
         <h3 class="letter-title">${esc(track.title)}</h3>
         <p class="letter-artist">${esc(artistName)}</p>
+        ${reasonHtml}
         <div class="letter-tags-row">${tagsHtml}</div>
         <div class="letter-note-box ${isDefaultNote ? 'is-default-note' : ''}">${esc(noteText)}</div>
         <div class="letter-sil-wrap">${silSvg}</div>
@@ -1969,12 +2123,43 @@
     `;
   }
 
+  function renderSeedTagsHtml() {
+    const allTags = GENRE_TAGS.concat(MOOD_TAGS);
+    const chipsHtml = allTags.map((tg) => {
+      const selected = state.seedTags.includes(tg);
+      return `<button type="button" class="seed-tag-chip ${selected ? 'is-selected' : ''}" data-action="toggle-seed-tag" data-tag="${esc(tg)}">${selected ? '✓ ' : ''}${esc(tg)}</button>`;
+    }).join('');
+
+    const summary = state.seedTags.length > 0
+      ? state.seedTags.join(' / ')
+      : '未設定';
+
+    return `
+      <div class="seed-tags-box">
+        <div class="seed-tags-head">
+          <div>
+            <span class="seed-tags-title">🌱 好みの種（最大3タグ・任意）</span>
+            <span class="seed-tags-sub">${esc(summary)}</span>
+          </div>
+          <button type="button" class="codex-toggle-btn" data-action="toggle-seed-tags" aria-expanded="${state.seedTagsOpen ? 'true' : 'false'}">
+            ${state.seedTagsOpen ? '閉じる ▴' : '設定 ▾'}
+          </button>
+        </div>
+        <div class="seed-tags-body ${state.seedTagsOpen ? '' : 'is-collapsed'}">
+          <div class="seed-tags-grid">${chipsHtml}</div>
+          <p class="seed-tags-note">この端末に保存され、次の21:00配信（または検証用の引き直し）から推薦へ反映されます。</p>
+        </div>
+      </div>
+    `;
+  }
+
   function renderEarDiagnosisHtml(realCards) {
     const diag = computeEarDiagnosis(realCards);
     const rank = getMasteryRank(diag.count);
     const rankBadgeHtml = `<span class="rank-emblem ${rank.className}">${rank.icon} ${esc(rank.label)}</span>`;
     const accuracyHtml = buildEarAccuracyHtml(diag.count);
     const stabilityHtml = renderPeakStabilityHtml(realCards);
+    const seedTagsHtml = renderSeedTagsHtml();
     const codexHtml = renderDiscoveryCodexHtml(realCards);
 
     if (diag.count === 0) {
@@ -1987,6 +2172,7 @@
         </div>
         ${accuracyHtml}
         ${stabilityHtml}
+        ${seedTagsHtml}
         ${codexHtml}
       `;
     }
@@ -2034,6 +2220,7 @@
       <p class="ear-desc">${esc(diag.typeDesc)}</p>
       ${tagsHtml}
       ${stabilityHtml}
+      ${seedTagsHtml}
       ${codexHtml}
     `;
   }
@@ -2687,6 +2874,9 @@
             endHold({ triggerBurst: false });
             finishAndSaveCard();
           }
+        },
+        onError: (ev) => {
+          handleYouTubePlaybackError(ev && ev.data);
         }
       }
     });
@@ -2698,6 +2888,119 @@
         if (typeof state.ytPlayer.playVideo === 'function') state.ytPlayer.playVideo();
       } catch (_) {}
     }
+  }
+
+  function clearPlayerErrorBox() {
+    const box = document.getElementById('playerErrorBox');
+    if (box) {
+      box.classList.add('is-hidden');
+      box.innerHTML = '';
+    }
+  }
+
+  function pickReplacementForSlot(failedTrack) {
+    if (!failedTrack) return null;
+    const slot = failedTrack.slot || 'メイン枠';
+    const { excludeIds, excludeYtIds } = getExcludedTrackSets();
+    const activeYtSet = new Set(state.dailyTracks.map((d) => d && d.youtubeId).filter(Boolean));
+    activeYtSet.add(failedTrack.youtubeId);
+
+    const slotList = Array.isArray(state.fallbackCandidates[slot]) ? state.fallbackCandidates[slot] : [];
+    for (const cand of slotList) {
+      if (cand && cand.youtubeId && !excludeIds.has(cand.id) && !excludeYtIds.has(cand.youtubeId) && !activeYtSet.has(cand.youtubeId)) {
+        return cand;
+      }
+    }
+
+    // スロット予備が尽きた場合は全統合プールから未試行曲を探す
+    if (REC) {
+      const pool = REC.mergeCandidatePool(
+        state.catalogTracks.length > 0 ? state.catalogTracks : window.YUGEN_DATA.dailyTracks,
+        state.firestorePublicTracks
+      );
+      for (const cand of pool) {
+        if (cand && cand.youtubeId && !excludeIds.has(cand.id) && !excludeYtIds.has(cand.youtubeId) && !activeYtSet.has(cand.youtubeId)) {
+          return Object.assign({}, cand, {
+            slot: failedTrack.slot || 'メイン枠',
+            slotSub: failedTrack.slotSub || '代替セレクト',
+            icon: failedTrack.icon || '♪',
+            recommendReason: '再生エラーに伴い自動で選んだ代替トラック'
+          });
+        }
+      }
+    }
+    return null;
+  }
+
+  function applyTrackReplacementInPlayer(failedTrack, replacement) {
+    const idx = state.dailyTracks.findIndex((d) => d && d.id === failedTrack.id);
+    const nextTrack = Object.assign({}, replacement, {
+      playsLeft: typeof failedTrack.playsLeft === 'number' ? failedTrack.playsLeft : 3
+    });
+    if (idx >= 0) {
+      state.dailyTracks[idx] = nextTrack;
+      renderEnvelopes();
+    }
+
+    state.player.track = nextTrack;
+    state.player.duration = nextTrack.duration || 180;
+    state.player.sec = 0;
+    state.player.playbackFailed = false;
+    clearPlayerErrorBox();
+    renderPlayerMeta(false);
+    renderLiveDensity();
+
+    mountYouTubePlayer(nextTrack.youtubeId, 0, { startMuted: state.player.prewarmMuted });
+  }
+
+  function handleYouTubePlaybackError(errorCode) {
+    if (state.player.mode !== 'youtube' || state.player.isFinishingCard) return;
+    const failedTrack = state.player.track;
+    if (!failedTrack) return;
+
+    state.player.playing = false;
+    endHold({ triggerBurst: false });
+
+    // セッション中および当日中は再選出しないよう除外記録
+    if (failedTrack.id) state.failedTrackIdsSession.add(failedTrack.id);
+    if (failedTrack.youtubeId) state.failedYtIdsSession.add(failedTrack.youtubeId);
+    recordFailedTrackForDay(state.deliveryDateKey, failedTrack.id, failedTrack.youtubeId);
+
+    const replacement = (!failedTrack.isPreview && state.player.errorRetryCount < MAX_ERROR_AUTO_RETRIES)
+      ? pickReplacementForSlot(failedTrack)
+      : null;
+
+    if (replacement) {
+      state.player.errorRetryCount += 1;
+      applyTrackReplacementInPlayer(failedTrack, replacement);
+      showToast('別の曲に切り替えました');
+      return;
+    }
+
+    // 最大3回失敗または予備切れ時は丁寧な案内と交換ボタンを表示
+    state.player.playbackFailed = true;
+    const box = document.getElementById('playerErrorBox');
+    if (box) {
+      const codeStr = errorCode != null ? `（Error ${errorCode}）` : '';
+      box.innerHTML = `
+        <span>動画の埋め込み再生に失敗しました${esc(codeStr)}。別の曲へ交換してお試しください。</span>
+        <button type="button" class="player-error-btn" data-action="swap-failed-track">別の曲に交換</button>
+      `;
+      box.classList.remove('is-hidden');
+    }
+  }
+
+  function handleManualSwapFailedTrack() {
+    const cur = state.player.track;
+    if (!cur) return;
+    const replacement = pickReplacementForSlot(cur);
+    if (!replacement) {
+      showToast('交換できる別の候補曲が見つかりませんでした');
+      return;
+    }
+    state.player.errorRetryCount = 0;
+    applyTrackReplacementInPlayer(cur, replacement);
+    showToast('別の曲に交換しました');
   }
 
   /* ---- Player Blind Metadata Rendering ---- */
@@ -2764,6 +3067,9 @@
     state.player.revealed = !opts.blindMode;
     state.player.prewarmMuted = !!opts.prewarmMuted;
     state.player.pendingMutedStart = !!opts.prewarmMuted;
+    state.player.errorRetryCount = 0;
+    state.player.playbackFailed = false;
+    clearPlayerErrorBox();
 
     const unmuteBtn = document.getElementById('unmuteFallbackBtn');
     if (unmuteBtn) unmuteBtn.classList.add('is-hidden');
@@ -3865,6 +4171,41 @@
       }
       return;
     }
+    if (action === 'toggle-seed-tags') {
+      state.seedTagsOpen = !state.seedTagsOpen;
+      renderCardsInsights();
+      return;
+    }
+    if (action === 'toggle-seed-tag') {
+      const tg = target.dataset.tag;
+      if (!tg) return;
+      const idx = state.seedTags.indexOf(tg);
+      if (idx >= 0) {
+        state.seedTags.splice(idx, 1);
+      } else {
+        if (state.seedTags.length >= 3) {
+          showToast('好みの種は最大3タグまで選択できます');
+          return;
+        }
+        state.seedTags.push(tg);
+      }
+      saveSeedTagsToStorage(state.seedTags);
+      renderCardsInsights();
+      showToast('好みの種を保存しました（次回配信から反映）');
+      return;
+    }
+    if (action === 'debug-reroll') {
+      if (!isDebugMode) return;
+      state.rerollNonce += 1;
+      state.revealedTracks = {};
+      refreshDailyRecommendations({ resetPlays: true });
+      showToast(`[検証] 3通を引き直しました（#${state.rerollNonce}）`);
+      return;
+    }
+    if (action === 'swap-failed-track') {
+      handleManualSwapFailedTrack();
+      return;
+    }
     if (action === 'logout') {
       handleLogout();
       return;
@@ -4001,6 +4342,7 @@
   updateInstallButtonVisibility();
   renderHeaderAuth();
   renderEnvelopes();
+  renderDebugRecBar();
   renderSavedCards();
   loadDailyTracksFromFirestore();
 
