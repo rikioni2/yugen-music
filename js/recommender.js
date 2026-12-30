@@ -605,6 +605,122 @@
     };
   }
 
+  /* ---- 4. ボーナス枠「秘密の1通」選出 ＆ 予備候補生成 ---- */
+  function pickBonusTrack(options) {
+    const opts = options || {};
+    const pool = Array.isArray(opts.pool) ? opts.pool : [];
+    const profile = opts.profile || buildPreferenceProfile([], []);
+    const dateKey = opts.dateKey || getDeliveryDateKey();
+    const rerollNonce = Number(opts.rerollNonce) || 0;
+    const unlockReason = opts.unlockReason || 'complete3';
+    const influenceMult = getInfluenceMultiplier(opts.influence || 'balanced');
+    const regularThree = Array.isArray(opts.regularThree) ? opts.regularThree : [];
+
+    const hardExcludeIds = new Set(opts.excludeIds ? Array.from(opts.excludeIds) : []);
+    const hardExcludeYtIds = new Set(opts.excludeYtIds ? Array.from(opts.excludeYtIds) : []);
+    const regularArtists = new Set();
+
+    regularThree.forEach((t) => {
+      if (!t) return;
+      if (t.id) hardExcludeIds.add(String(t.id));
+      if (t.youtubeId) hardExcludeYtIds.add(String(t.youtubeId));
+      const ak = getArtistKey(t);
+      if (ak) regularArtists.add(ak);
+    });
+
+    if (profile && profile.dislikedIds) {
+      profile.dislikedIds.forEach((id) => hardExcludeIds.add(id));
+    }
+    if (profile && profile.dislikedYtIds) {
+      profile.dislikedYtIds.forEach((yt) => hardExcludeYtIds.add(yt));
+    }
+
+    // 厳格除外（通常3曲・dislike・再生エラー）を適用
+    const nonHardExcluded = pool.filter((t) => {
+      if (!t || !t.youtubeId) return false;
+      if (hardExcludeIds.has(String(t.id)) || hardExcludeYtIds.has(String(t.youtubeId))) return false;
+      return true;
+    });
+
+    // まず直近14日既聴も除外し、枯渇した場合のみ直近14日ルールを段階的に緩和（今夜の3曲とdislikeは維持）
+    const freshCandidates = nonHardExcluded.filter((t) => {
+      if (!profile) return true;
+      if (profile.recent14Ids && profile.recent14Ids.has(String(t.id))) return false;
+      if (profile.recent14YtIds && profile.recent14YtIds.has(String(t.youtubeId))) return false;
+      return true;
+    });
+
+    const candidateList = freshCandidates.length > 0 ? freshCandidates : nonHardExcluded;
+    if (candidateList.length === 0) {
+      return { track: null, bonusFallbackCandidates: [], dateKey };
+    }
+
+    const rng = createRng(`yugen|${dateKey}:bonus|nonce:${rerollNonce}`);
+    const reasonText = unlockReason === 'share'
+      ? 'シェアへの感謝を込めた、今夜限りのアンコール'
+      : '今夜の3通を聴き切ったあなたへ贈る、秘密の1通';
+
+    const scored = candidateList.map((track) => {
+      const aff = computeTagAffinity(track, profile);
+      const ak = getArtistKey(track);
+      const unexploredHits = (profile && profile.unexploredTags && Array.isArray(track.tags))
+        ? track.tags.filter((tg) => profile.unexploredTags.has(tg))
+        : [];
+
+      let score = rng() * 1.3;
+
+      // 未再生クリエイター登録曲を最優先（boosted加点）、少ない場合は好み一致の global / famous を選出
+      if (track.origin === 'creator') {
+        score += 11.0;
+        if (track.boosted) score += 4.2;
+      } else if (track.origin === 'global') {
+        score += 5.4;
+      } else {
+        score += 3.4;
+      }
+
+      if (profile && profile.hasPreferences) {
+        score += aff.sum * 2.0 * influenceMult;
+      }
+      score += Math.min(4.4, unexploredHits.length * 2.2);
+
+      if (ak && regularArtists.has(ak)) score -= 20;
+      if (profile && ak && profile.dislikedArtists && profile.dislikedArtists.has(ak)) score -= 12;
+      if (profile && ak && profile.stampedArtists && profile.stampedArtists[ak]) {
+        score -= Math.min(8, 3.0 + profile.stampedArtists[ak]);
+      }
+      if (profile && profile.dislikedTagPenalties && Array.isArray(track.tags)) {
+        let neg = 0;
+        track.tags.forEach((tg) => { neg += (profile.dislikedTagPenalties[tg] || 0); });
+        score -= Math.min(2.8, neg);
+      }
+
+      return { track, score };
+    }).sort((a, b) => b.score - a.score);
+
+    const decorateBonus = (t) => Object.assign({}, t, {
+      slot: 'bonus',
+      slotLabel: '秘密の1通',
+      slotSub: '今夜限りのアンコール',
+      icon: '✧',
+      originLabel: ORIGIN_LABELS[t.origin] || '世界の良曲',
+      recommendReason: reasonText
+    });
+
+    const picked = pickWeightedTopK(scored, rng, 5);
+    const bonusTrack = picked && picked.track ? decorateBonus(picked.track) : null;
+    const bonusFallbackCandidates = scored
+      .filter((item) => item.track && (!bonusTrack || item.track.youtubeId !== bonusTrack.youtubeId))
+      .slice(0, 8)
+      .map((item) => decorateBonus(item.track));
+
+    return {
+      track: bonusTrack,
+      bonusFallbackCandidates,
+      dateKey
+    };
+  }
+
   window.YugenRecommender = {
     GENRE_TAGS,
     MOOD_TAGS,
@@ -613,6 +729,7 @@
     getDeliveryDateKey,
     buildPreferenceProfile,
     mergeCandidatePool,
-    pickDailyThree
+    pickDailyThree,
+    pickBonusTrack
   };
 })();

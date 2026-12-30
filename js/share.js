@@ -32,6 +32,23 @@
   }
 
   function getPalette(slot, isMidnight, rankTier) {
+    if (slot === 'bonus' || slot === '秘密の1通') {
+      return {
+        accent: '#FCE394',
+        accentSoft: 'rgba(244, 206, 101, 0.28)',
+        borderA: '#8C6216',
+        borderB: '#F4CE65',
+        borderC: '#FFF8D6',
+        waveStroke: '#FFE89E',
+        waveTop: 'rgba(244, 206, 101, 0.84)',
+        waveBot: 'rgba(244, 206, 101, 0.05)',
+        stampInk: '#F0C04E',
+        slotCode: 'BONUS',
+        bgTop: '#171108',
+        bgMid: '#21180C',
+        bgBot: '#0B0905'
+      };
+    }
     if (slot === 'スパイス枠') {
       return {
         accent: '#E05A4F',
@@ -291,7 +308,8 @@
     ctx.fillText('YUGEN MUSIC  //  KANSEI CARD', 96, 162);
 
     const dateStr = formatJstStampDate(card);
-    const metaRight = `${slot}  ・  ${dateStr}${isMidnight ? '  🌙' : ''}`;
+    const slotDisplay = slot === 'bonus' ? '秘密の1通' : slot;
+    const metaRight = `${slotDisplay}  ・  ${dateStr}${isMidnight ? '  🌙' : ''}`;
     ctx.textAlign = 'right';
     ctx.fillStyle = palette.accent;
     ctx.font = `800 22px ${FONT_SANS}`;

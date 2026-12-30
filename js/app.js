@@ -12,6 +12,9 @@
   const SEED_TAGS_STORAGE_KEY = 'yugen_seed_tags';
   const FAILED_TRACKS_STORAGE_KEY = 'yugen_failed_tracks_by_day';
   const TRACK_FEEDBACK_STORAGE_KEY = 'yugen_track_feedback_v1';
+  const BONUS_ENVELOPE_STORAGE_KEY = 'yugen_bonus_envelope_v1';
+  const BONUS_TRACK_HISTORY_KEY = 'yugen_bonus_track_ids_v1';
+  const REGULAR_SLOTS = ['メイン枠', 'サブ枠', 'スパイス枠'];
   const MAX_ERROR_AUTO_RETRIES = 3;
   const isDebugMode = (() => {
     try {
@@ -111,6 +114,72 @@
     saveTrackFeedbackToStorage(state.trackFeedback);
   }
 
+  function createEmptyBonusState(dateKey) {
+    return {
+      dateKey,
+      completedRegularSlots: [],
+      unlocked: false,
+      unlockReason: null,
+      unlockedAt: null,
+      finished: false,
+      trackId: null,
+      youtubeId: null
+    };
+  }
+
+  function loadBonusStateForDate(dateKey) {
+    try {
+      const raw = localStorage.getItem(BONUS_ENVELOPE_STORAGE_KEY);
+      if (!raw) return createEmptyBonusState(dateKey);
+      const parsed = JSON.parse(raw);
+      if (!parsed || parsed.dateKey !== dateKey) {
+        return createEmptyBonusState(dateKey);
+      }
+      const completed = Array.isArray(parsed.completedRegularSlots)
+        ? parsed.completedRegularSlots.filter((s) => REGULAR_SLOTS.includes(s))
+        : [];
+      return {
+        dateKey,
+        completedRegularSlots: Array.from(new Set(completed)),
+        unlocked: !!parsed.unlocked,
+        unlockReason: (parsed.unlockReason === 'complete3' || parsed.unlockReason === 'share') ? parsed.unlockReason : null,
+        unlockedAt: typeof parsed.unlockedAt === 'number' ? parsed.unlockedAt : null,
+        finished: !!parsed.finished,
+        trackId: parsed.trackId ? String(parsed.trackId) : null,
+        youtubeId: parsed.youtubeId ? String(parsed.youtubeId) : null
+      };
+    } catch (_) {
+      return createEmptyBonusState(dateKey);
+    }
+  }
+
+  function saveBonusStateToStorage(bs) {
+    try {
+      localStorage.setItem(BONUS_ENVELOPE_STORAGE_KEY, JSON.stringify(bs));
+    } catch (_) {}
+  }
+
+  function loadBonusTrackHistorySet() {
+    try {
+      const raw = localStorage.getItem(BONUS_TRACK_HISTORY_KEY);
+      if (!raw) return new Set();
+      const parsed = JSON.parse(raw);
+      return new Set(Array.isArray(parsed) ? parsed.map(String) : []);
+    } catch (_) {
+      return new Set();
+    }
+  }
+
+  function recordBonusTrackId(trackId) {
+    if (!trackId) return;
+    try {
+      const set = loadBonusTrackHistorySet();
+      set.add(String(trackId));
+      const arr = Array.from(set).slice(-60);
+      localStorage.setItem(BONUS_TRACK_HISTORY_KEY, JSON.stringify(arr));
+    } catch (_) {}
+  }
+
   function getDeliveryDateKeyNow() {
     if (REC && typeof REC.getDeliveryDateKey === 'function') {
       return REC.getDeliveryDateKey();
@@ -158,6 +227,10 @@
     fallbackCandidates: {},
     deliveryDateKey: getDeliveryDateKeyNow(),
     rerollNonce: 0,
+    bonusState: loadBonusStateForDate(getDeliveryDateKeyNow()),
+    bonusTrack: null,
+    bonusFallbackCandidates: [],
+    bonusJustUnlocked: false,
     seedTags: loadSeedTagsFromStorage(),
     seedTagsOpen: false,
     trackFeedback: loadTrackFeedbackFromStorage(),
@@ -481,9 +554,17 @@
     const chips = [];
 
     let slot = explicitSlot || '';
+    if (slot === '秘密の1通') slot = 'bonus';
     if (!slot && card && card.trackId) {
-      const matched = state.dailyTracks.find((dt) => dt.id === card.trackId);
-      if (matched) slot = matched.slot;
+      if (state.bonusTrack && state.bonusTrack.id === card.trackId) {
+        slot = 'bonus';
+      } else {
+        const matched = state.dailyTracks.find((dt) => dt.id === card.trackId);
+        if (matched) slot = matched.slot;
+      }
+    }
+    if (!slot && card && card.trackId && loadBonusTrackHistorySet().has(String(card.trackId))) {
+      slot = 'bonus';
     }
     if (!slot && card && card.trackId) {
       if (card.trackId.includes('spice')) slot = 'スパイス枠';
@@ -491,7 +572,10 @@
       else if (card.trackId.includes('main')) slot = 'メイン枠';
     }
 
-    if (slot === 'スパイス枠') {
+    if (slot === 'bonus') {
+      classes.push('card-tex-bonus');
+      chips.push('✧ 秘密の1通');
+    } else if (slot === 'スパイス枠') {
       classes.push('card-tex-spice');
       chips.push('✦ スパイス枠');
     } else if (slot === 'サブ枠') {
@@ -519,7 +603,9 @@
 
   // フィルタ不使用の軽量SVG二重枠スタンプ（iOS Safari / モバイルで確実に opacity:1 定着）
   function buildStampSealSvg(slot) {
-    const slotLabel = slot === 'スパイス枠' ? 'SPICE' : (slot === 'サブ枠' ? 'SUB' : 'MAIN');
+    const slotLabel = (slot === 'bonus' || slot === '秘密の1通')
+      ? 'BONUS'
+      : (slot === 'スパイス枠' ? 'SPICE' : (slot === 'サブ枠' ? 'SUB' : 'MAIN'));
     return `
       <svg class="stamp-seal-svg" viewBox="0 0 100 100" aria-hidden="true">
         <circle cx="50" cy="50" r="45" fill="currentColor" fill-opacity="0.09" stroke="currentColor" stroke-width="3.4" stroke-dasharray="110 3 92 2.5 76 3" />
@@ -861,9 +947,11 @@
 
     const dur = Math.max(1, card.duration || 60);
     const tex = getCardTextureMeta(card, opts.slot);
-    const inkClass = tex.slot === 'スパイス枠'
-      ? 'stamp-ink-spice'
-      : (tex.slot === 'サブ枠' ? 'stamp-ink-sub' : 'stamp-ink-main');
+    const inkClass = tex.slot === 'bonus'
+      ? 'stamp-ink-bonus'
+      : (tex.slot === 'スパイス枠'
+        ? 'stamp-ink-spice'
+        : (tex.slot === 'サブ枠' ? 'stamp-ink-sub' : 'stamp-ink-main'));
 
     const svgHtml = buildDensitySvg(card.bins, {
       id: 'stamp-' + (card.id || Date.now()),
@@ -1008,7 +1096,7 @@
     body.innerHTML = `
       <div class="zero-tap-card">
         <div class="zero-tap-head">
-          <span class="zero-tap-slot">${esc(track.icon || '♪')} ${esc(track.slot || '本日の1曲')}</span>
+          <span class="zero-tap-slot">${esc(track.icon || '♪')} ${esc(track.slotLabel || track.slot || '本日の1曲')}</span>
           <span class="origin-badge origin-${originKey}">${esc(originLabel)}</span>
         </div>
         <h3 class="zero-tap-title">${esc(track.title)}</h3>
@@ -1039,8 +1127,11 @@
     }
     try {
       const res = await SHARE.shareCardImage(card, Object.assign({}, shareOpts, { cachedBlob }));
-      if (res && res.method === 'download' && !res.aborted) {
-        showToast(res.copied ? '画像を保存して紹介文をコピーしました' : '感性カード画像を保存しました');
+      if (res && !res.aborted && (res.method === 'webshare' || res.method === 'download')) {
+        const unlockedNow = tryUnlockBonusEnvelope('share');
+        if (!unlockedNow && res.method === 'download') {
+          showToast(res.copied ? '画像を保存して紹介文をコピーしました' : '感性カード画像を保存しました');
+        }
       }
     } catch (err) {
       console.error('[Share] Card image share failed:', err);
@@ -1262,9 +1353,223 @@
         playsLeft: typeof existingPlays[picked.id] === 'number' ? existingPlays[picked.id] : 3
       }));
       state.fallbackCandidates = res.fallbackCandidates || {};
+      refreshBonusCandidate({ forceRepick: !!opts.forceBonusRepick });
       renderEnvelopes();
+      renderBonusEnvelopeSection();
       renderDebugRecBar();
     }
+  }
+
+  function refreshBonusCandidate(options) {
+    const opts = options || {};
+    if (!REC || typeof REC.pickBonusTrack !== 'function') return;
+
+    // 21:00 JST 切替確認
+    if (!state.bonusState || state.bonusState.dateKey !== state.deliveryDateKey) {
+      state.bonusState = loadBonusStateForDate(state.deliveryDateKey);
+    }
+
+    const fallbackBase = JSON.parse(JSON.stringify(window.YUGEN_DATA.dailyTracks));
+    const catalogPool = state.catalogTracks.length > 0 ? state.catalogTracks : fallbackBase;
+    const pool = REC.mergeCandidatePool(catalogPool, state.firestorePublicTracks);
+    if (pool.length === 0) return;
+
+    const profile = REC.buildPreferenceProfile(state.savedCards, state.seedTags, pool, state.trackFeedback);
+    const { excludeIds, excludeYtIds } = getExcludedTrackSets();
+    const res = REC.pickBonusTrack({
+      pool,
+      profile,
+      dateKey: state.deliveryDateKey,
+      regularThree: state.dailyTracks,
+      excludeIds,
+      excludeYtIds,
+      rerollNonce: state.rerollNonce,
+      unlockReason: state.bonusState.unlockReason || 'complete3',
+      influence: state.influence
+    });
+
+    state.bonusFallbackCandidates = (res && Array.isArray(res.bonusFallbackCandidates))
+      ? res.bonusFallbackCandidates
+      : [];
+
+    // 既に今夜のボーナス曲が確定しており、強制再抽選や除外対象でなければ同じ1曲を維持
+    if (!opts.forceRepick && state.bonusState.unlocked && state.bonusState.trackId) {
+      const locked = pool.find((t) => t && t.id === state.bonusState.trackId && !excludeIds.has(t.id) && !excludeYtIds.has(t.youtubeId));
+      if (locked) {
+        const reasonText = state.bonusState.unlockReason === 'share'
+          ? 'シェアへの感謝を込めた、今夜限りのアンコール'
+          : '今夜の3通を聴き切ったあなたへ贈る、秘密の1通';
+        state.bonusTrack = Object.assign({}, locked, {
+          slot: 'bonus',
+          slotLabel: '秘密の1通',
+          slotSub: '今夜限りのアンコール',
+          icon: '✧',
+          originLabel: (REC.ORIGIN_LABELS && REC.ORIGIN_LABELS[locked.origin]) || '世界の良曲',
+          recommendReason: reasonText,
+          playsLeft: state.bonusState.finished ? 0 : 1
+        });
+        return;
+      }
+    }
+
+    if (res && res.track) {
+      state.bonusTrack = Object.assign({}, res.track, {
+        playsLeft: state.bonusState.finished ? 0 : 1
+      });
+      if (state.bonusState.unlocked) {
+        state.bonusState.trackId = state.bonusTrack.id;
+        state.bonusState.youtubeId = state.bonusTrack.youtubeId;
+        saveBonusStateToStorage(state.bonusState);
+      }
+    } else {
+      state.bonusTrack = null;
+    }
+  }
+
+  function tryUnlockBonusEnvelope(reason) {
+    if (!state.bonusState || state.bonusState.dateKey !== state.deliveryDateKey) {
+      state.bonusState = loadBonusStateForDate(state.deliveryDateKey);
+    }
+    // 1配信日につき最大1通まで（別条件を満たしても2通目は解放しない）
+    if (state.bonusState.unlocked) return false;
+
+    state.bonusState.unlocked = true;
+    state.bonusState.unlockReason = reason === 'share' ? 'share' : 'complete3';
+    state.bonusState.unlockedAt = Date.now();
+    state.bonusState.finished = false;
+
+    refreshBonusCandidate({ forceRepick: true });
+    if (state.bonusTrack) {
+      state.bonusState.trackId = state.bonusTrack.id;
+      state.bonusState.youtubeId = state.bonusTrack.youtubeId;
+    }
+    saveBonusStateToStorage(state.bonusState);
+
+    state.bonusJustUnlocked = true;
+    renderBonusEnvelopeSection();
+
+    if (window.YugenSound && typeof window.YugenSound.playKizamuHoldRelease === 'function') {
+      window.YugenSound.playKizamuHoldRelease();
+    }
+    vibrateSafe([15, 30, 20]);
+    showToast('条件達成！今夜だけの「秘密の1通」が届きました');
+    return true;
+  }
+
+  function markTrackCompletedForBonus(track) {
+    if (!track || track.isPreview) return;
+    if (!state.bonusState || state.bonusState.dateKey !== state.deliveryDateKey) {
+      state.bonusState = loadBonusStateForDate(state.deliveryDateKey);
+    }
+
+    if (track.slot === 'bonus') {
+      state.bonusState.finished = true;
+      if (state.bonusTrack) state.bonusTrack.playsLeft = 0;
+      recordBonusTrackId(track.id);
+      saveBonusStateToStorage(state.bonusState);
+      renderBonusEnvelopeSection();
+      return;
+    }
+
+    if (REGULAR_SLOTS.includes(track.slot)) {
+      if (!state.bonusState.completedRegularSlots.includes(track.slot)) {
+        state.bonusState.completedRegularSlots.push(track.slot);
+        saveBonusStateToStorage(state.bonusState);
+      }
+      renderBonusEnvelopeSection();
+      if (state.bonusState.completedRegularSlots.length >= 3) {
+        tryUnlockBonusEnvelope('complete3');
+      }
+    }
+  }
+
+  function renderBonusEnvelopeSection() {
+    const slotEl = document.getElementById('bonusEnvelopeSlot');
+    if (!slotEl) return;
+
+    if (!state.bonusState || state.bonusState.dateKey !== state.deliveryDateKey) {
+      state.bonusState = loadBonusStateForDate(state.deliveryDateKey);
+    }
+
+    const bs = state.bonusState;
+    const done = Math.min(3, (bs.completedRegularSlots || []).length);
+
+    if (!bs.unlocked) {
+      const pct = Math.round((done / 3) * 100);
+      slotEl.innerHTML = `
+        <div class="bonus-teaser-card" role="region" aria-label="秘密の1通の解放条件">
+          <div class="bonus-teaser-top">
+            <span class="bonus-teaser-lock">🔒 秘密の1通</span>
+            <span class="bonus-teaser-count">${done} / 3 完了</span>
+          </div>
+          <p class="bonus-teaser-text">今夜の3通完了（${done}/3）またはスタンプのシェアで「秘密の1通」が解放</p>
+          <div class="bonus-teaser-track" role="progressbar" aria-valuenow="${pct}" aria-valuemin="0" aria-valuemax="100">
+            <div class="bonus-teaser-fill" style="width:${pct}%"></div>
+          </div>
+        </div>
+      `;
+      return;
+    }
+
+    if (bs.finished) {
+      slotEl.innerHTML = `
+        <div class="bonus-finished-card" role="region" aria-label="秘密の1通 完了済み">
+          <span class="bonus-finished-badge">✧ 秘密の1通 開封済み</span>
+          <p class="bonus-finished-text">今夜限りのアンコールを聴き終えました。次の 21:00 JST 配信をお楽しみに。</p>
+        </div>
+      `;
+      return;
+    }
+
+    const t = state.bonusTrack;
+    if (!t) {
+      slotEl.innerHTML = '';
+      return;
+    }
+
+    const isRevealed = !!state.revealedTracks[t.id];
+    const primaryTag = getPrimaryTag(t);
+    const silhouetteSvg = buildSilhouetteSvg(getEnvelopeSilhouetteBins(t), 'bonus-' + t.id);
+    const unlockClass = state.bonusJustUnlocked ? ' is-just-unlocked' : '';
+    state.bonusJustUnlocked = false;
+    const reasonBadge = bs.unlockReason === 'share' ? 'シェア特典' : '3通達成特典';
+
+    slotEl.innerHTML = `
+      <div class="envelope-wrapper is-bonus-envelope${unlockClass}" id="env-${esc(t.id)}" data-track-id="${esc(t.id)}">
+        <div class="envelope-stage" data-action="open-blind-envelope" data-id="${esc(t.id)}">
+          <div class="env-back"></div>
+          <div class="env-inner-glow"></div>
+          <div class="env-rising-card" aria-hidden="true">
+            <div class="env-rising-head">
+              <span>✧ 秘密の1通</span>
+              <span># ${esc(primaryTag)}</span>
+            </div>
+            <div class="env-rising-sil">${silhouetteSvg}</div>
+          </div>
+          <span class="cyber-status">BONUS // ${esc(reasonBadge)}</span>
+
+          <div class="env-front">
+            <div class="env-blind-body">
+              <div class="env-silhouette">${silhouetteSvg}</div>
+              <div class="env-front-meta">
+                <div style="min-width:0; flex:1;">
+                  <div class="env-slot-title">✧ 秘密の1通｜今夜限りのアンコール</div>
+                  ${isRevealed
+                    ? `<div class="env-revealed-line">${esc(t.title)} / ${esc(t.artist)}</div>`
+                    : ''}
+                  <span class="env-tag-pill"># ${esc(primaryTag)}</span>
+                  <span class="bonus-reason-pill">${esc(reasonBadge)}</span>
+                </div>
+                <span class="env-tap-hint">${isRevealed ? '手紙を開く' : '金蝋をタップして開く'}</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="env-flap"></div>
+          <div class="env-seal env-seal-bonus">✧</div>
+        </div>
+      </div>
+    `;
   }
 
   async function loadCatalogTracks() {
@@ -1542,13 +1847,16 @@
       el.textContent = `次の封筒まで あと ${h}:${m}:${s}`;
     }
 
-    // 21:00 JST 切替を検知したら自動で次の配信日へ更新
+    // 21:00 JST 切替を検知したら自動で次の配信日へ更新（ボーナス封筒状態もリセット）
     const nextDateKey = getDeliveryDateKeyNow();
     if (nextDateKey && state.deliveryDateKey && nextDateKey !== state.deliveryDateKey) {
       state.deliveryDateKey = nextDateKey;
       state.rerollNonce = 0;
       state.revealedTracks = {};
-      refreshDailyRecommendations({ resetPlays: true });
+      state.bonusState = loadBonusStateForDate(nextDateKey);
+      state.bonusTrack = null;
+      state.bonusFallbackCandidates = [];
+      refreshDailyRecommendations({ resetPlays: true, forceBonusRepick: true });
       showToast('21:00 JST — 新しい3通の封筒が届きました！');
     }
   }
@@ -1662,11 +1970,25 @@
     btn.classList.toggle('is-hidden', !isStillMuted);
   }
 
+  function findEnvelopeTrackById(id) {
+    if (!id) return null;
+    const regular = state.dailyTracks.find((t) => t && t.id === id);
+    if (regular) return regular;
+    if (state.bonusTrack && state.bonusTrack.id === id && state.bonusState && state.bonusState.unlocked) {
+      return state.bonusTrack;
+    }
+    return null;
+  }
+
   /* ---- 1タップ目：封筒開封（約750ms）→ 手紙オーバーレイ表示（再生はまだ開始しない） ---- */
   function handleEnvelopeDirectOpen(id, evt) {
     if (state.isOpeningEnvelope || state.isSpinningRecord) return;
-    const track = state.dailyTracks.find((t) => t.id === id);
+    const track = findEnvelopeTrackById(id);
     if (!track) return;
+    if (track.slot === 'bonus' && state.bonusState && state.bonusState.finished) {
+      showToast('今夜の「秘密の1通」はすでに完了しています');
+      return;
+    }
     if (track.playsLeft <= 0) {
       showToast('この曲の本日の再生回数上限に達しました');
       return;
@@ -1740,12 +2062,15 @@
       ? `<div class="letter-reason-line">✦ ${esc(track.recommendReason)}</div>`
       : '';
 
+    const slotDisplay = track.slotLabel || track.slot || '本日の1曲';
+    const discLabel = track.slot === 'bonus' ? 'BONUS' : ((track.slot || '').replace('枠', '') || 'PLAY');
+
     body.innerHTML = `
       <div class="letter-vinyl-stage" data-action="spin-record-play" title="レコードを回して聴く">
         <div class="letter-vinyl-disc">
           <div class="letter-vinyl-label">
             <span>${esc(track.icon || '♪')}</span>
-            <span>${esc((track.slot || '').replace('枠', '') || 'PLAY')}</span>
+            <span>${esc(discLabel)}</span>
           </div>
         </div>
         <span class="letter-vinyl-hint">盤面タップでも再生</span>
@@ -1753,7 +2078,7 @@
 
       <div class="letter-card-inner">
         <div class="letter-top-row">
-          <span class="slot-badge">${esc(track.icon || '♪')} ${esc(track.slot || '本日の1曲')}｜${esc(track.slotSub || '')}</span>
+          <span class="slot-badge">${esc(track.icon || '♪')} ${esc(slotDisplay)}｜${esc(track.slotSub || '')}</span>
           <span class="plays-left">残り ${track.playsLeft}回</span>
         </div>
         ${originMetaHtml}
@@ -3118,9 +3443,12 @@
     const slot = failedTrack.slot || 'メイン枠';
     const { excludeIds, excludeYtIds } = getExcludedTrackSets();
     const activeYtSet = new Set(state.dailyTracks.map((d) => d && d.youtubeId).filter(Boolean));
+    if (state.bonusTrack && state.bonusTrack.youtubeId) activeYtSet.add(state.bonusTrack.youtubeId);
     activeYtSet.add(failedTrack.youtubeId);
 
-    const slotList = Array.isArray(state.fallbackCandidates[slot]) ? state.fallbackCandidates[slot] : [];
+    const slotList = slot === 'bonus'
+      ? (Array.isArray(state.bonusFallbackCandidates) ? state.bonusFallbackCandidates : [])
+      : (Array.isArray(state.fallbackCandidates[slot]) ? state.fallbackCandidates[slot] : []);
     for (const cand of slotList) {
       if (cand && cand.youtubeId && !excludeIds.has(cand.id) && !excludeYtIds.has(cand.youtubeId) && !activeYtSet.has(cand.youtubeId)) {
         return cand;
@@ -3137,6 +3465,7 @@
         if (cand && cand.youtubeId && !excludeIds.has(cand.id) && !excludeYtIds.has(cand.youtubeId) && !activeYtSet.has(cand.youtubeId)) {
           return Object.assign({}, cand, {
             slot: failedTrack.slot || 'メイン枠',
+            slotLabel: failedTrack.slotLabel || '',
             slotSub: failedTrack.slotSub || '代替セレクト',
             icon: failedTrack.icon || '♪',
             recommendReason: '再生エラーに伴い自動で選んだ代替トラック'
@@ -3148,13 +3477,23 @@
   }
 
   function applyTrackReplacementInPlayer(failedTrack, replacement) {
-    const idx = state.dailyTracks.findIndex((d) => d && d.id === failedTrack.id);
     const nextTrack = Object.assign({}, replacement, {
       playsLeft: typeof failedTrack.playsLeft === 'number' ? failedTrack.playsLeft : 3
     });
-    if (idx >= 0) {
-      state.dailyTracks[idx] = nextTrack;
-      renderEnvelopes();
+    if (failedTrack.slot === 'bonus') {
+      state.bonusTrack = nextTrack;
+      if (state.bonusState && state.bonusState.unlocked) {
+        state.bonusState.trackId = nextTrack.id;
+        state.bonusState.youtubeId = nextTrack.youtubeId;
+        saveBonusStateToStorage(state.bonusState);
+      }
+      renderBonusEnvelopeSection();
+    } else {
+      const idx = state.dailyTracks.findIndex((d) => d && d.id === failedTrack.id);
+      if (idx >= 0) {
+        state.dailyTracks[idx] = nextTrack;
+        renderEnvelopes();
+      }
     }
 
     state.player.track = nextTrack;
@@ -3772,6 +4111,9 @@
       initialStatusText: '保存中…',
       projectedCount: getRealSavedCards().length + 1
     });
+
+    // 通常3通の進捗更新＆ボーナス封筒完了判定（1タップ以上の刻印完了）
+    markTrackCompletedForBonus(t);
 
     // 2. #stampModal が確実に描画された次フレーム以降に背面の #playerModal を非表示化（封筒チラ見え完全防止）
     requestAnimationFrame(() => {
@@ -4424,7 +4766,7 @@
       if (!isDebugMode) return;
       state.rerollNonce += 1;
       state.revealedTracks = {};
-      refreshDailyRecommendations({ resetPlays: true });
+      refreshDailyRecommendations({ resetPlays: true, forceBonusRepick: true });
       showToast(`[検証] 3通を引き直しました（#${state.rerollNonce}）`);
       return;
     }
@@ -4460,21 +4802,25 @@
       return;
     }
     if (action === 'zero-tap-like') {
-      if (state.zeroTapTrack) {
-        upsertTrackFeedback(state.zeroTapTrack, 'liked_quiet');
+      const doneTrack = state.zeroTapTrack;
+      if (doneTrack) {
+        upsertTrackFeedback(doneTrack, 'liked_quiet');
         renderCardsInsights();
       }
       closeStampModal();
       showToast('静かな「好き」として好みに反映しました');
+      if (doneTrack) markTrackCompletedForBonus(doneTrack);
       return;
     }
     if (action === 'zero-tap-dislike') {
-      if (state.zeroTapTrack) {
-        upsertTrackFeedback(state.zeroTapTrack, 'dislike');
+      const doneTrack = state.zeroTapTrack;
+      if (doneTrack) {
+        upsertTrackFeedback(doneTrack, 'dislike');
         renderCardsInsights();
       }
       closeStampModal();
       showToast('この曲は今後の選曲から外し、好みを少し調整しました');
+      if (doneTrack) markTrackCompletedForBonus(doneTrack);
       return;
     }
     if (action === 'toggle-feedback-list') {
@@ -4627,6 +4973,7 @@
   updateInstallButtonVisibility();
   renderHeaderAuth();
   renderEnvelopes();
+  renderBonusEnvelopeSection();
   renderDebugRecBar();
   renderSavedCards();
   loadDailyTracksFromFirestore();

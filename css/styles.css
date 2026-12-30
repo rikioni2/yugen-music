@@ -3494,3 +3494,144 @@ body.theme-futuristic .letter-reason-line {
   border-radius: 999px;
   cursor: pointer;
 }
+
+/* =========================================================
+   v20: ボーナス封筒「秘密の1通」（未解放予告 / 金蝋4通目 / 完了表示 / カード質感）
+   ========================================================= */
+.bonus-envelope-slot {
+  margin-top: 14px;
+}
+
+/* 未解放：スリムで上品な薄金枠予告バー */
+.bonus-teaser-card {
+  padding: 11px 14px;
+  border-radius: 14px;
+  border: 1px solid rgba(212, 175, 55, 0.36);
+  background: linear-gradient(135deg, rgba(212, 175, 55, 0.08) 0%, rgba(184, 134, 11, 0.04) 100%);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.06);
+}
+.bonus-teaser-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 5px;
+}
+.bonus-teaser-lock {
+  font-size: 0.72rem;
+  font-weight: 800;
+  color: var(--primary);
+  letter-spacing: 0.03em;
+}
+.bonus-teaser-count {
+  font-size: 0.66rem;
+  font-weight: 800;
+  color: var(--accent);
+}
+.bonus-teaser-text {
+  margin: 0 0 8px;
+  font-size: 0.72rem;
+  line-height: 1.45;
+  color: var(--text-sub);
+}
+.bonus-teaser-track {
+  height: 5px;
+  border-radius: 999px;
+  background: rgba(180, 148, 72, 0.18);
+  overflow: hidden;
+}
+.bonus-teaser-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #B58424, #F4D57A);
+  transition: width 0.35s ease;
+}
+
+/* 完了済み表示 */
+.bonus-finished-card {
+  padding: 11px 14px;
+  border-radius: 14px;
+  border: 1px dashed rgba(212, 175, 55, 0.38);
+  background: var(--surface-2);
+  text-align: left;
+}
+.bonus-finished-badge {
+  display: inline-block;
+  font-size: 0.68rem;
+  font-weight: 800;
+  color: var(--primary);
+  margin-bottom: 3px;
+}
+.bonus-finished-text {
+  margin: 0;
+  font-size: 0.7rem;
+  color: var(--text-sub);
+  line-height: 1.45;
+}
+
+/* 解放済み：金〜深琥珀の4通目ボーナス封筒 */
+.envelope-wrapper.is-bonus-envelope .envelope-stage {
+  border-color: rgba(232, 186, 78, 0.72);
+  box-shadow:
+    0 10px 28px rgba(184, 134, 11, 0.22),
+    inset 0 0 0 1px rgba(255, 243, 198, 0.35);
+}
+.envelope-wrapper.is-bonus-envelope .env-front {
+  background: linear-gradient(155deg, #271D0E 0%, #17120A 60%, #24190A 100%);
+  color: #FFF4D4;
+}
+.envelope-wrapper.is-bonus-envelope .env-slot-title {
+  color: #FCE394;
+}
+.envelope-wrapper.is-bonus-envelope .env-tap-hint {
+  color: #F4CE65;
+}
+.envelope-wrapper.is-bonus-envelope .env-flap {
+  background: linear-gradient(160deg, #3A2A12 0%, #1F160A 100%);
+  border-bottom-color: rgba(244, 206, 101, 0.45);
+}
+.envelope-wrapper.is-bonus-envelope .env-seal-bonus {
+  background: radial-gradient(circle at 30% 28%, #FFF7D6 0%, #F4CE65 42%, #9B6B16 100%);
+  color: #241605;
+  box-shadow:
+    0 4px 16px rgba(244, 206, 101, 0.55),
+    inset 0 1px 2px rgba(255, 255, 255, 0.85);
+}
+.bonus-reason-pill {
+  display: inline-block;
+  margin-left: 5px;
+  font-size: 0.6rem;
+  font-weight: 800;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: rgba(244, 206, 101, 0.2);
+  color: #FCE5A2;
+  border: 1px solid rgba(244, 206, 101, 0.45);
+}
+.envelope-wrapper.is-bonus-envelope.is-just-unlocked {
+  animation: bonusEnvelopeReveal 0.65s ease-out both;
+}
+@keyframes bonusEnvelopeReveal {
+  0% { opacity: 0; transform: translateY(12px) scale(0.97); }
+  100% { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+/* ボーナス枠の限定ゴールド質感（刻印モーダル・感性カード） */
+.kansei-card.card-tex-bonus {
+  border-color: rgba(228, 184, 78, 0.62);
+  box-shadow: var(--shadow), inset 0 0 0 1px rgba(252, 227, 148, 0.24);
+}
+.stamp-card.stamp-ink-bonus {
+  border-color: rgba(244, 206, 101, 0.78);
+}
+.stamp-card.stamp-ink-bonus .stamp-mark-wrap,
+.stamp-card.stamp-ink-bonus .stamp-omen-ring,
+.stamp-card.stamp-ink-bonus .stamp-shockwave {
+  color: #F4CE65;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .envelope-wrapper.is-bonus-envelope.is-just-unlocked {
+    animation: none;
+  }
+}
