@@ -2,6 +2,7 @@
   const DB = window.YugenDB;
   const REC = window.YugenRecommender;
   const SHARE = window.YugenShare;
+  const APP_VERSION = 'v25';
   const MAX_BOOST = (DB && DB.MAX_BOOST) || 20;
   const MAX_TAGS = (DB && DB.MAX_TAGS) || 3;
   const MAX_TAPS = 1000; // firestore.rules の taps.size() <= 1000 制約と完全一致
@@ -9,6 +10,8 @@
   const HOLD_TICK_MS = 250;
   const RECORD_SPIN_MS = 1500; // 1.5秒（CSS・JSタイマー・回転音・unMuteを一元管理）
   const PWA_BANNER_DISMISSED_KEY = 'yugen_pwa_banner_dismissed';
+  const MAILBOX_COLLECTED_KEY = 'yugen_mailbox_collected_date_v1';
+  const ONBOARDING_DONE_KEY = 'yugen_onboarding_done_v1';
   const SEED_TAGS_STORAGE_KEY = 'yugen_seed_tags';
   const FAILED_TRACKS_STORAGE_KEY = 'yugen_failed_tracks_by_day';
   const TRACK_FEEDBACK_STORAGE_KEY = 'yugen_track_feedback_v1';
@@ -49,6 +52,35 @@
   function saveSeedTagsToStorage(tags) {
     try {
       localStorage.setItem(SEED_TAGS_STORAGE_KEY, JSON.stringify((tags || []).slice(0, 3)));
+    } catch (_) {}
+  }
+
+  function loadMailboxCollectedDate() {
+    try {
+      return localStorage.getItem(MAILBOX_COLLECTED_KEY) || '';
+    } catch (_) {
+      return '';
+    }
+  }
+
+  function saveMailboxCollectedDate(dateKey) {
+    try {
+      if (dateKey) localStorage.setItem(MAILBOX_COLLECTED_KEY, String(dateKey));
+      else localStorage.removeItem(MAILBOX_COLLECTED_KEY);
+    } catch (_) {}
+  }
+
+  function isOnboardingDone() {
+    try {
+      return localStorage.getItem(ONBOARDING_DONE_KEY) === '1';
+    } catch (_) {
+      return false;
+    }
+  }
+
+  function markOnboardingDone() {
+    try {
+      localStorage.setItem(ONBOARDING_DONE_KEY, '1');
     } catch (_) {}
   }
 
@@ -272,6 +304,13 @@
     ignorePopStateTimer: null,
     deferredInstallPrompt: null,
     pwaInstalled: false,
+    mailboxCollectedDate: loadMailboxCollectedDate(),
+    isCollectingMailbox: false,
+    mailboxCollectTimer: null,
+    mailboxJustCollected: false,
+    debugForceMailbox: false,
+    onboardingSlide: 0,
+    onboardingAutoChecked: false,
     insightsTab: 'ear',
     insightsCollapsed: false,
     codexOpen: false,
@@ -463,6 +502,134 @@
     if (!modal) return;
     modal.classList.remove('open');
     modal.setAttribute('aria-hidden', 'true');
+  }
+
+  /* ---- Version Badge Sync & Quiet SW Update Check (v25) ---- */
+  function syncVersionDisplay() {
+    const headerVer = document.getElementById('headerVersionBtn');
+    if (headerVer) {
+      headerVer.textContent = APP_VERSION;
+      headerVer.setAttribute('title', `現在のバージョン ${APP_VERSION}（タップで更新を確認）`);
+    }
+    const footerVer = document.getElementById('appVersionBadge');
+    if (footerVer) {
+      footerVer.textContent = `YUGEN MUSIC ${APP_VERSION}`;
+    }
+  }
+
+  async function handleCheckAppUpdate() {
+    try {
+      if ('serviceWorker' in navigator && typeof navigator.serviceWorker.getRegistration === 'function') {
+        const reg = await navigator.serviceWorker.getRegistration();
+        if (reg) {
+          await reg.update().catch(() => {});
+          if (reg.waiting) {
+            showToast(`現在 ${APP_VERSION} です（新しい版が待機中・再読み込みで反映されます）`);
+            return;
+          }
+          if (reg.installing) {
+            showToast(`現在 ${APP_VERSION} です（新しい版を取得中・完了後に再読み込みしてください）`);
+            return;
+          }
+        }
+      }
+    } catch (_) {}
+    showToast(`現在 ${APP_VERSION} です（更新チェック完了）`);
+  }
+
+  /* ---- 3-Slide Onboarding Guide Modal (v25) ---- */
+  const ONBOARDING_SLIDES = [
+    {
+      icon: '✉️',
+      title: '毎晩3通、世界と出会う有限の音楽',
+      body: '無限に流れて疲れる時代だから、名曲・世界の隠れた良曲・インディーズ投稿曲から今夜だけの3通を届けます。',
+      chips: ['🌙 毎晩 21:00 JST 更新', '✉️ 1日3通のブラインド封筒']
+    },
+    {
+      icon: '✦',
+      title: '心が動いた瞬間を「刻む」',
+      body: '聴きながら短タップや長押しで反応を残すだけ。終わるとあなただけの波形入り「感性カード」が刻まれます。',
+      chips: ['👆 短タップ：心が動いた一瞬', '🔥 長押し：熱を帯びた連続刻み']
+    },
+    {
+      icon: '👑',
+      title: '聴くほど「自分の耳」が見えてくる',
+      body: '耳の傾向診断・刻印の暦・画像シェアで記録が育ちます。3通完了やシェアで今夜限りの「秘密の1通」も届きます。',
+      chips: ['🧭 耳の傾向診断', '🗓️ 刻印の暦', '✧ 秘密の1通']
+    }
+  ];
+
+  function renderOnboardingModal() {
+    const body = document.getElementById('onboardingModalBody');
+    if (!body) return;
+    const total = ONBOARDING_SLIDES.length;
+    const idx = Math.max(0, Math.min(total - 1, state.onboardingSlide || 0));
+    const slide = ONBOARDING_SLIDES[idx];
+    const isLast = idx === total - 1;
+
+    const chipsHtml = (slide.chips || [])
+      .map((c) => `<span class="ob-chip">${esc(c)}</span>`)
+      .join('');
+    const dotsHtml = ONBOARDING_SLIDES
+      .map((_, i) => `<button type="button" class="ob-dot ${i === idx ? 'active' : ''}" data-action="onboarding-goto" data-slide="${i}" aria-label="スライド ${i + 1}"></button>`)
+      .join('');
+
+    body.innerHTML = `
+      <div class="ob-top">
+        <span class="ob-eyebrow">GUIDE ${idx + 1} / ${total}</span>
+        <button type="button" class="ob-skip-btn" data-action="close-onboarding">スキップ</button>
+      </div>
+      <div class="ob-icon-stage" aria-hidden="true">${slide.icon}</div>
+      <h3 class="ob-title">${esc(slide.title)}</h3>
+      <p class="ob-body">${esc(slide.body)}</p>
+      <div class="ob-chips">${chipsHtml}</div>
+      <div class="ob-dots">${dotsHtml}</div>
+      <div class="ob-nav">
+        ${idx > 0 ? '<button type="button" class="ob-prev-btn" data-action="onboarding-prev">戻る</button>' : ''}
+        <button type="button" class="ob-next-btn" data-action="${isLast ? 'close-onboarding' : 'onboarding-next'}">${isLast ? 'はじめる（今夜のポストへ）' : '次へ'}</button>
+      </div>
+    `;
+  }
+
+  function openOnboardingModal(startSlide) {
+    const modal = document.getElementById('onboardingModal');
+    if (!modal) return;
+    const alreadyOpen = modal.classList.contains('open');
+    state.onboardingSlide = Math.max(0, Math.min(ONBOARDING_SLIDES.length - 1, Number(startSlide) || 0));
+    renderOnboardingModal();
+    modal.classList.add('open');
+    modal.setAttribute('aria-hidden', 'false');
+    if (!alreadyOpen) {
+      pushOverlayHistory('onboarding');
+    }
+  }
+
+  function closeOnboardingModal(options) {
+    const opts = options || {};
+    const modal = document.getElementById('onboardingModal');
+    markOnboardingDone();
+    if (!modal) return;
+    const wasOpen = modal.classList.contains('open');
+    modal.classList.remove('open');
+    modal.setAttribute('aria-hidden', 'true');
+    if (wasOpen && !opts.fromPopState && getOverlayHistoryState() === 'onboarding') {
+      popOverlayHistoryIfNeeded();
+    }
+  }
+
+  function maybeAutoOpenOnboarding() {
+    if (state.onboardingAutoChecked) return;
+    state.onboardingAutoChecked = true;
+    if (isOnboardingDone()) return;
+    if (getRealSavedCards().length > 0) {
+      markOnboardingDone();
+      return;
+    }
+    const busyIds = ['playerModal', 'stampModal', 'letterModal', 'accountModal', 'cloudPromptModal', 'installGuideModal'];
+    if (busyIds.some((id) => document.getElementById(id)?.classList.contains('open'))) {
+      return;
+    }
+    openOnboardingModal(0);
   }
 
   async function handlePwaInstallClick() {
@@ -1346,6 +1513,7 @@
     bar.innerHTML = `
       <span class="debug-rec-meta">配信日: ${esc(state.deliveryDateKey)} ｜ 候補 ${state.mergedPoolCount}曲（カタログ${catCount} / 投稿${creatorCount}）${esc(dislikeInfo)} ｜ #${state.rerollNonce}</span>
       <div class="debug-rec-actions">
+        <button type="button" class="debug-rec-btn" data-action="debug-reset-mailbox">📮 ポストに戻す</button>
         <button type="button" class="debug-rec-btn" data-action="replay-stamp-sound">🔊 押印音</button>
         <button type="button" class="debug-rec-btn" data-action="debug-reroll">🎲 [検証] 3通を引き直す</button>
       </div>
@@ -1525,6 +1693,11 @@
   function renderBonusEnvelopeSection() {
     const slotEl = document.getElementById('bonusEnvelopeSlot');
     if (!slotEl) return;
+
+    if (!hasCollectedMailboxToday()) {
+      slotEl.innerHTML = '';
+      return;
+    }
 
     if (!state.bonusState || state.bonusState.dateKey !== state.deliveryDateKey) {
       state.bonusState = loadBonusStateForDate(state.deliveryDateKey);
@@ -1805,6 +1978,7 @@
       state.selectedCalendarDateKey = null;
       renderHeaderAuth();
       await loadSavedCards();
+      maybeAutoOpenOnboarding();
       if (state.tab === 'creator') renderCreator();
       return;
     }
@@ -1850,6 +2024,7 @@
       loadCreatorData()
     ]);
 
+    maybeAutoOpenOnboarding();
     refreshDailyRecommendations();
     if (state.tab === 'creator') renderCreator();
   }
@@ -1889,17 +2064,20 @@
       el.textContent = `次の封筒まで あと ${h}:${m}:${s}`;
     }
 
-    // 21:00 JST 切替を検知したら自動で次の配信日へ更新（ボーナス封筒状態もリセット）
+    // 21:00 JST 切替を検知したら自動で次の配信日へ更新（ポスト受取・ボーナス封筒状態もリセット）
     const nextDateKey = getDeliveryDateKeyNow();
     if (nextDateKey && state.deliveryDateKey && nextDateKey !== state.deliveryDateKey) {
+      cancelMailboxCollect();
       state.deliveryDateKey = nextDateKey;
       state.rerollNonce = 0;
       state.revealedTracks = {};
+      state.mailboxJustCollected = false;
+      state.debugForceMailbox = false;
       state.bonusState = loadBonusStateForDate(nextDateKey);
       state.bonusTrack = null;
       state.bonusFallbackCandidates = [];
       refreshDailyRecommendations({ resetPlays: true, forceBonusRepick: true });
-      showToast('21:00 JST — 新しい3通の封筒が届きました！');
+      showToast('21:00 JST — ポストに新しい3通の封筒が届きました！');
     }
   }
   setInterval(updateCountdown, 1000);
@@ -1911,18 +2089,142 @@
     });
   }
 
+  /* ---- Once-Per-Delivery-Day Mailbox Collect Ritual (v25) ---- */
+  function hasCollectedMailboxToday() {
+    if (state.debugForceMailbox) return false;
+    const dk = state.deliveryDateKey || getDeliveryDateKeyNow();
+    if (state.mailboxCollectedDate && state.mailboxCollectedDate === dk) return true;
+    const hasRevealed = state.dailyTracks.some((t) => t && state.revealedTracks[t.id]);
+    if (hasRevealed) return true;
+    const bs = state.bonusState;
+    if (bs && bs.dateKey === dk) {
+      if ((bs.completedRegularSlots && bs.completedRegularSlots.length > 0) || bs.unlocked || bs.finished) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  function cancelMailboxCollect() {
+    if (state.mailboxCollectTimer) {
+      clearTimeout(state.mailboxCollectTimer);
+      state.mailboxCollectTimer = null;
+    }
+    state.isCollectingMailbox = false;
+    const card = document.getElementById('mailboxCard');
+    if (card) card.classList.remove('is-collecting');
+  }
+
+  function buildMailboxSvg() {
+    return `
+      <svg class="mailbox-svg" viewBox="0 0 132 112" aria-hidden="true">
+        <defs>
+          <linearGradient id="mbBodyGrad" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stop-color="var(--primary)" stop-opacity="0.92" />
+            <stop offset="100%" stop-color="var(--accent)" stop-opacity="0.96" />
+          </linearGradient>
+          <radialGradient id="mbSlotGlow" cx="50%" cy="50%" r="50%">
+            <stop offset="0%" stop-color="#FFE7A0" stop-opacity="0.95" />
+            <stop offset="100%" stop-color="#FFE7A0" stop-opacity="0" />
+          </radialGradient>
+        </defs>
+        <!-- 支柱 -->
+        <rect x="60" y="76" width="12" height="32" rx="3" fill="var(--border)" />
+        <ellipse cx="66" cy="108" rx="28" ry="4" fill="rgba(0,0,0,0.16)" />
+        <!-- 投函口の淡い光 -->
+        <ellipse class="mailbox-slot-glow" cx="56" cy="40" rx="26" ry="11" fill="url(#mbSlotGlow)" />
+        <!-- 覗いている封筒 -->
+        <g class="mailbox-peek-letter">
+          <rect x="38" y="22" width="36" height="24" rx="4" fill="#FFFDF7" stroke="var(--border)" stroke-width="1.4" />
+          <path d="M39 24 L56 35 L73 24" fill="none" stroke="var(--primary)" stroke-width="1.5" stroke-linecap="round" />
+          <circle cx="56" cy="34" r="3.4" fill="var(--accent)" />
+        </g>
+        <!-- ポスト本体 -->
+        <path d="M24 44 C24 31, 34 24, 56 24 L82 24 C95 24, 102 32, 102 44 L102 78 C102 81, 99 84, 95 84 L31 84 C27 84, 24 81, 24 78 Z" fill="url(#mbBodyGrad)" />
+        <!-- 正面アーチ面 -->
+        <path d="M28 45 C28 35, 36 28, 52 28 C68 28, 76 35, 76 45 L76 80 L28 80 Z" fill="var(--surface)" fill-opacity="0.22" />
+        <!-- 投函口 -->
+        <rect x="36" y="42" width="32" height="7" rx="3.5" fill="rgba(12,14,22,0.72)" />
+        <!-- 小さな星装飾 -->
+        <text x="52" y="68" text-anchor="middle" font-size="11" fill="#FFF6DC" opacity="0.9">✦ 3</text>
+        <!-- 横の旗（立っている状態 → 受け取りで倒れる） -->
+        <g class="mailbox-flag">
+          <rect x="93" y="26" width="4" height="32" rx="2" fill="#FFF6DC" />
+          <path d="M97 26 L114 31 L97 38 Z" fill="#F26B5B" />
+          <circle cx="95" cy="56" r="4" fill="#FFF6DC" />
+        </g>
+      </svg>
+    `;
+  }
+
+  function handleCollectMailbox() {
+    if (state.isCollectingMailbox) return;
+    state.isCollectingMailbox = true;
+    vibrateSafe(15);
+
+    const card = document.getElementById('mailboxCard');
+    if (card) card.classList.add('is-collecting');
+
+    const reducedMotion = typeof window.matchMedia === 'function'
+      && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    const delayMs = reducedMotion ? 80 : 700;
+
+    state.mailboxCollectTimer = setTimeout(() => {
+      state.mailboxCollectTimer = null;
+      state.isCollectingMailbox = false;
+      state.debugForceMailbox = false;
+      const dk = state.deliveryDateKey || getDeliveryDateKeyNow();
+      state.mailboxCollectedDate = dk;
+      saveMailboxCollectedDate(dk);
+      state.mailboxJustCollected = true;
+      renderEnvelopes();
+      renderBonusEnvelopeSection();
+    }, delayMs);
+  }
+
   /* ---- Render Blind Home Envelopes (1-Tap Direct Open & Play) ---- */
   function renderEnvelopes() {
     const container = document.getElementById('envelopesList');
+    const mailboxEl = document.getElementById('mailboxStage');
     if (!container) return;
 
-    container.innerHTML = state.dailyTracks.map((t) => {
+    const collected = hasCollectedMailboxToday();
+    if (!collected) {
+      if (mailboxEl) {
+        mailboxEl.classList.remove('is-hidden');
+        mailboxEl.innerHTML = `
+          <div class="mailbox-card" id="mailboxCard" data-action="collect-mailbox" role="button" tabindex="0" aria-label="ポストから今夜の3通を受け取る">
+            <div class="mailbox-visual">${buildMailboxSvg()}</div>
+            <span class="mailbox-kicker">🌙 21:00 JST 配信到着</span>
+            <h2 class="mailbox-title">今夜の3通が届いています</h2>
+            <p class="mailbox-sub">名曲・世界の隠れた良曲・インディーズ投稿曲から、<br />あなたの耳へ宛てた3通がポストに入っています。</p>
+            <span class="mailbox-collect-btn">ポストから受け取る</span>
+          </div>
+        `;
+      }
+      container.classList.add('is-hidden');
+      container.innerHTML = '';
+      return;
+    }
+
+    if (mailboxEl) {
+      mailboxEl.classList.add('is-hidden');
+      mailboxEl.innerHTML = '';
+    }
+    container.classList.remove('is-hidden');
+
+    const staggerIn = !!state.mailboxJustCollected;
+    state.mailboxJustCollected = false;
+
+    container.innerHTML = state.dailyTracks.map((t, idx) => {
       const isRevealed = !!state.revealedTracks[t.id];
       const primaryTag = getPrimaryTag(t);
       const silhouetteSvg = buildSilhouetteSvg(getEnvelopeSilhouetteBins(t), t.id);
+      const staggerCls = staggerIn ? ' is-stagger-in' : '';
+      const staggerStyle = staggerIn ? ` style="--stagger-delay:${idx * 90}ms"` : '';
 
       return `
-        <div class="envelope-wrapper" id="env-${esc(t.id)}" data-track-id="${esc(t.id)}">
+        <div class="envelope-wrapper${staggerCls}"${staggerStyle} id="env-${esc(t.id)}" data-track-id="${esc(t.id)}">
           <div class="envelope-stage" data-action="open-blind-envelope" data-id="${esc(t.id)}">
             <div class="env-back"></div>
             <div class="env-inner-glow"></div>
@@ -4521,6 +4823,12 @@
       return;
     }
 
+    const onboardingModal = document.getElementById('onboardingModal');
+    if (onboardingModal && onboardingModal.classList.contains('open')) {
+      closeOnboardingModal({ fromPopState: true });
+      return;
+    }
+
     const installModal = document.getElementById('installGuideModal');
     if (installModal && installModal.classList.contains('open')) {
       closeInstallGuideModal();
@@ -4556,6 +4864,11 @@
 
   document.addEventListener('keydown', (e) => {
     if (e.key !== 'Escape') return;
+    const onboardingModal = document.getElementById('onboardingModal');
+    if (onboardingModal && onboardingModal.classList.contains('open')) {
+      closeOnboardingModal();
+      return;
+    }
     const installModal = document.getElementById('installGuideModal');
     if (installModal && installModal.classList.contains('open')) {
       closeInstallGuideModal();
@@ -4574,6 +4887,7 @@
   });
 
   function switchTab(tabName) {
+    cancelMailboxCollect();
     if (state.isOpeningEnvelope || state.isSpinningRecord) {
       closePlayer();
     } else if (state.letterTrack) {
@@ -4610,6 +4924,10 @@
     }
     if (e.target && e.target.id === 'accountModal') {
       closeAccountModal();
+      return;
+    }
+    if (e.target && e.target.id === 'onboardingModal') {
+      closeOnboardingModal();
       return;
     }
     if (e.target && e.target.id === 'installGuideModal') {
@@ -4897,6 +5215,53 @@
       showToast('好みの種を保存しました（次回配信から反映）');
       return;
     }
+    if (action === 'check-app-update') {
+      handleCheckAppUpdate();
+      return;
+    }
+    if (action === 'open-onboarding') {
+      openOnboardingModal(0);
+      return;
+    }
+    if (action === 'close-onboarding') {
+      closeOnboardingModal();
+      return;
+    }
+    if (action === 'onboarding-next') {
+      state.onboardingSlide = Math.min(ONBOARDING_SLIDES.length - 1, (state.onboardingSlide || 0) + 1);
+      renderOnboardingModal();
+      return;
+    }
+    if (action === 'onboarding-prev') {
+      state.onboardingSlide = Math.max(0, (state.onboardingSlide || 0) - 1);
+      renderOnboardingModal();
+      return;
+    }
+    if (action === 'onboarding-goto') {
+      const idx = Number(target.dataset.slide);
+      if (!Number.isNaN(idx)) {
+        state.onboardingSlide = Math.max(0, Math.min(ONBOARDING_SLIDES.length - 1, idx));
+        renderOnboardingModal();
+      }
+      return;
+    }
+    if (action === 'collect-mailbox') {
+      handleCollectMailbox();
+      return;
+    }
+    if (action === 'debug-reset-mailbox') {
+      if (!isDebugMode) return;
+      cancelMailboxCollect();
+      state.mailboxCollectedDate = '';
+      state.debugForceMailbox = true;
+      state.mailboxJustCollected = false;
+      state.revealedTracks = {};
+      saveMailboxCollectedDate('');
+      renderEnvelopes();
+      renderBonusEnvelopeSection();
+      showToast('[検証] ポスト受取前の状態に戻しました');
+      return;
+    }
     if (action === 'debug-reroll') {
       if (!isDebugMode) return;
       state.rerollNonce += 1;
@@ -5103,6 +5468,7 @@
   }
 
   state.pwaInstalled = isStandalonePwa();
+  syncVersionDisplay();
   applyTheme();
   syncInfluenceUI();
   updateInstallButtonVisibility();
@@ -5117,5 +5483,7 @@
     DB.onAuthStateChanged((user) => {
       handleAuthUserChange(user);
     });
+  } else {
+    maybeAutoOpenOnboarding();
   }
 })();

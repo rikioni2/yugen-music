@@ -3878,3 +3878,325 @@ body.theme-futuristic .media-stage-wrap.is-pixel-mode {
 .player-lyrics-link.is-hidden {
   display: none;
 }
+
+/* =========================================================
+   v25: ヘッダーさりげない版数＆?ボタン / ポスト投函リチュアル / 3スライドガイド
+   ========================================================= */
+.brand-group {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.header-ver-btn {
+  border: none;
+  background: transparent;
+  padding: 2px 5px;
+  border-radius: 6px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  color: var(--text-sub);
+  opacity: 0.62;
+  cursor: pointer;
+  line-height: 1.2;
+  transition: opacity 0.16s ease, background 0.16s ease;
+}
+.header-ver-btn:hover,
+.header-ver-btn:active {
+  opacity: 1;
+  background: var(--primary-soft);
+}
+.header-guide-btn {
+  width: 21px;
+  height: 21px;
+  border-radius: 50%;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--text-sub);
+  font-size: 11px;
+  font-weight: 800;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: transform 0.12s ease, color 0.15s ease, border-color 0.15s ease;
+}
+.header-guide-btn:hover {
+  color: var(--primary);
+  border-color: var(--primary);
+}
+.header-guide-btn:active { transform: scale(0.92); }
+
+/* 1日1回「ポストから受け取る」投函リチュアル */
+.mailbox-stage {
+  margin: 4px 0 6px;
+}
+.mailbox-stage.is-hidden {
+  display: none;
+}
+.envelopes-list.is-hidden {
+  display: none;
+}
+.mailbox-card {
+  position: relative;
+  overflow: hidden;
+  border-radius: 20px;
+  padding: 22px 18px 20px;
+  text-align: center;
+  border: 1px solid var(--border);
+  background: linear-gradient(160deg, var(--surface) 0%, var(--surface-2) 100%);
+  box-shadow: var(--shadow);
+  cursor: pointer;
+  transition: transform 0.28s ease, opacity 0.35s ease;
+}
+.mailbox-card:active {
+  transform: scale(0.985);
+}
+body.theme-futuristic .mailbox-card {
+  border-color: rgba(34, 211, 238, 0.38);
+  box-shadow: 0 12px 30px rgba(0, 0, 0, 0.45), inset 0 0 24px rgba(34, 211, 238, 0.08);
+}
+body.theme-cute .mailbox-card {
+  border-color: rgba(232, 90, 153, 0.32);
+  background: linear-gradient(165deg, #FFFFFF 0%, #FFF0F7 100%);
+}
+.mailbox-visual {
+  position: relative;
+  width: 132px;
+  height: 112px;
+  margin: 0 auto 12px;
+}
+.mailbox-svg {
+  width: 100%;
+  height: 100%;
+  display: block;
+  overflow: visible;
+}
+.mailbox-flag {
+  transform-origin: 95px 56px;
+  transition: transform 0.38s cubic-bezier(0.22, 1, 0.36, 1);
+}
+.mailbox-slot-glow {
+  opacity: 0.45;
+  transition: opacity 0.32s ease, transform 0.35s ease;
+}
+.mailbox-peek-letter {
+  transition: transform 0.45s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.35s ease;
+}
+.mailbox-card.is-collecting .mailbox-flag {
+  transform: rotate(72deg);
+}
+.mailbox-card.is-collecting .mailbox-slot-glow {
+  opacity: 1;
+}
+.mailbox-card.is-collecting .mailbox-peek-letter {
+  transform: translateY(-16px) scale(1.06);
+}
+.mailbox-card.is-collecting {
+  animation: mailboxExitFade 0.72s ease forwards;
+}
+@keyframes mailboxExitFade {
+  0% { opacity: 1; transform: scale(1); }
+  55% { opacity: 1; transform: scale(1.015); }
+  100% { opacity: 0; transform: translateY(-8px) scale(0.97); }
+}
+
+.mailbox-kicker {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 0.68rem;
+  font-weight: 800;
+  color: var(--primary);
+  padding: 3px 10px;
+  border-radius: 999px;
+  background: var(--primary-soft);
+  margin-bottom: 8px;
+}
+.mailbox-title {
+  margin: 0 0 6px;
+  font-family: var(--font-serif);
+  font-size: 1.08rem;
+  font-weight: 800;
+  color: var(--text);
+}
+.mailbox-sub {
+  margin: 0 0 14px;
+  font-size: 0.76rem;
+  line-height: 1.5;
+  color: var(--text-sub);
+}
+.mailbox-collect-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-width: 210px;
+  border: none;
+  border-radius: 999px;
+  padding: 12px 22px;
+  font-size: 0.86rem;
+  font-weight: 800;
+  cursor: pointer;
+  color: #FFFFFF;
+  background: linear-gradient(135deg, var(--primary), var(--accent));
+  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.16);
+}
+body.theme-futuristic .mailbox-collect-btn {
+  color: #06101E;
+}
+
+/* ポスト受け取り直後の封筒3通スタガー出現 */
+.envelope-wrapper.is-stagger-in {
+  opacity: 0;
+  transform: translateY(14px);
+  animation: envelopeStaggerIn 0.44s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+  animation-delay: var(--stagger-delay, 0ms);
+}
+@keyframes envelopeStaggerIn {
+  from { opacity: 0; transform: translateY(14px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+/* 3スライド「はじめての有限ミュージック」ガイドモーダル（全テーマ高コントラスト） */
+.onboarding-modal {
+  z-index: 98;
+}
+.onboarding-sheet {
+  max-width: 380px;
+  padding: 18px 18px 20px;
+  border-radius: 22px;
+  text-align: left;
+  background: var(--surface);
+  color: var(--text);
+  border: 1px solid var(--border);
+}
+.ob-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 10px;
+}
+.ob-eyebrow {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.68rem;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  color: var(--primary);
+}
+.ob-skip-btn {
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--text);
+  font-size: 0.72rem;
+  font-weight: 700;
+  padding: 4px 10px;
+  border-radius: 999px;
+  cursor: pointer;
+}
+.ob-icon-stage {
+  width: 64px;
+  height: 64px;
+  border-radius: 18px;
+  background: var(--primary-soft);
+  border: 1px solid var(--border);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 1.85rem;
+  margin: 4px 0 12px;
+}
+.ob-title {
+  margin: 0 0 8px;
+  font-family: var(--font-serif);
+  font-size: 1.12rem;
+  font-weight: 800;
+  line-height: 1.4;
+  color: var(--text);
+}
+.ob-body {
+  margin: 0 0 14px;
+  font-size: 0.82rem;
+  line-height: 1.65;
+  color: var(--text);
+  opacity: 0.9;
+}
+.ob-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 16px;
+}
+.ob-chip {
+  font-size: 0.72rem;
+  font-weight: 700;
+  padding: 5px 10px;
+  border-radius: 10px;
+  background: var(--surface-2);
+  color: var(--text);
+  border: 1px solid var(--border);
+}
+.ob-dots {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  margin-bottom: 14px;
+}
+.ob-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  border: none;
+  padding: 0;
+  background: var(--border);
+  cursor: pointer;
+  transition: width 0.2s ease, background 0.2s ease;
+}
+.ob-dot.active {
+  width: 22px;
+  background: var(--primary);
+}
+.ob-nav {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.ob-prev-btn {
+  flex: 0 0 auto;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--text);
+  font-size: 0.8rem;
+  font-weight: 700;
+  padding: 11px 14px;
+  border-radius: 12px;
+  cursor: pointer;
+}
+.ob-next-btn {
+  flex: 1;
+  border: none;
+  border-radius: 12px;
+  padding: 12px 14px;
+  font-size: 0.84rem;
+  font-weight: 800;
+  cursor: pointer;
+  color: #FFFFFF;
+  background: linear-gradient(135deg, var(--primary), var(--accent));
+}
+body.theme-futuristic .ob-next-btn {
+  color: #06101E;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mailbox-card.is-collecting,
+  .envelope-wrapper.is-stagger-in {
+    animation: none;
+    opacity: 1;
+    transform: none;
+  }
+}

@@ -68,6 +68,8 @@ window.YugenPixelScene = (function () {
     }
   };
 
+  const ROBOT_IDLE_SPEED = 0.14; // 待機中は従来の約1/3（0.45 → 0.14）でゆったり夜間巡回
+
   const cyberActors = {
     cars: [
       { x: 10, y: 12, speed: 1.55, color: '#22D3EE', dir: 1 },
@@ -80,10 +82,10 @@ window.YugenPixelScene = (function () {
     ],
     robot: {
       x: 84,
-      vx: 0.45,
+      vx: ROBOT_IDLE_SPEED,
       dir: 1,
       boostTimer: 0,
-      targetSpeed: 0.45,
+      targetSpeed: ROBOT_IDLE_SPEED,
       trail: []
     },
     sparks: Array.from({ length: 12 }, (_, i) => ({
@@ -1030,7 +1032,7 @@ window.YugenPixelScene = (function () {
       );
     });
 
-    // 2) 手前レイヤー：タップ連動で遊歩道全幅をすいすい往復する浮遊ロボット＋ネオン光跡
+    // 2) 手前レイヤー：普段はゆったり巡回 → タップでメリハリ加速する浮遊ロボット＋ネオン光跡
     const bot = cyberActors.robot;
     const botMinX = 8;
     const botMaxX = W - 20;
@@ -1040,7 +1042,11 @@ window.YugenPixelScene = (function () {
       if (bot.boostTimer > 0) {
         bot.boostTimer -= 1;
       } else {
-        bot.targetSpeed = Math.max(0.45, bot.targetSpeed * 0.94);
+        // 操作停止後、約1.5〜2秒かけて滑らかに待機速度（0.14）へ減速
+        bot.targetSpeed = ROBOT_IDLE_SPEED + (bot.targetSpeed - ROBOT_IDLE_SPEED) * 0.91;
+        if (bot.targetSpeed < ROBOT_IDLE_SPEED + 0.01) {
+          bot.targetSpeed = ROBOT_IDLE_SPEED;
+        }
       }
 
       // 端付近で滑らかに減速折り返し
@@ -1051,11 +1057,11 @@ window.YugenPixelScene = (function () {
       }
 
       const desiredVx = bot.dir * bot.targetSpeed;
-      bot.vx += (desiredVx - bot.vx) * 0.22;
+      bot.vx += (desiredVx - bot.vx) * (isBoosted ? 0.28 : 0.16);
       bot.x = Math.max(botMinX, Math.min(botMaxX, bot.x + bot.vx));
 
-      // 移動トレイルを記録（高速移動中は最大4点）
-      if (isBoosted || Math.abs(bot.vx) > 0.85) {
+      // 待機中はトレイル無し、加速中のみネオン光跡（最大4粒）を記録
+      if (isBoosted || Math.abs(bot.vx) > 0.45) {
         bot.trail.unshift({ x: bot.x, dir: bot.dir });
         if (bot.trail.length > 4) bot.trail.pop();
       } else if (bot.trail.length > 0) {
@@ -1064,30 +1070,31 @@ window.YugenPixelScene = (function () {
     }
 
     const bx = Math.floor(bot.x);
-    const hover = reduced ? 0 : Math.round(Math.sin(t * (isBoosted ? 0.42 : 0.22)) * (isBoosted ? 2.2 : 1.5));
+    const isFast = !reduced && (isBoosted || Math.abs(bot.vx) > 0.45);
+    const hover = reduced ? 0 : Math.round(Math.sin(t * (isFast ? 0.42 : 0.12)) * (isFast ? 2.1 : 1.1));
     const botY = groundY - 12 - hover;
 
-    // 進行方向と逆側にネオンシアンの短いライトトレイル＆噴射光粒
+    // 加速中のみ進行方向と逆側にネオンシアンの短いライトトレイル＆噴射光粒（2〜4粒）
     bot.trail.forEach((tr, idx) => {
       const fade = (4 - idx) / 5;
       const tailX = Math.floor(tr.x) + (tr.dir > 0 ? -3 - idx * 3 : 10 + idx * 3);
-      c.globalAlpha = fade * 0.72;
+      c.globalAlpha = fade * 0.78;
       px(c, tailX, botY + 5, 3, 2, '#22D3EE');
       px(c, tailX + (tr.dir > 0 ? -1 : 2), botY + 8, 2, 1, idx % 2 === 0 ? '#E879F9' : '#7DD3FC');
     });
     c.globalAlpha = 1;
 
-    // ブースト中は頭頂アンテナとバイザーの輝度をアップ＋進行方向へ1px前傾
-    drawShadow(c, bx + 5, groundY, isBoosted ? 6 : 5, 0.42);
-    if (isBoosted) {
-      c.globalAlpha = 0.35;
+    // 加速中は頭頂アンテナとバイザーの輝度をアップ＋進行方向へ1px前傾
+    drawShadow(c, bx + 5, groundY, isFast ? 6 : 5, 0.42);
+    if (isFast) {
+      c.globalAlpha = 0.36;
       px(c, bx + 2, botY - 2, 6, 4, '#FDE047');
       px(c, bx + 1, botY + 4, 8, 4, '#22D3EE');
       c.globalAlpha = 1;
     }
-    const leanX = (!reduced && Math.abs(bot.vx) > 1.0) ? (bot.vx > 0 ? 1 : -1) : 0;
-    const activePal = isBoosted ? PAL_ROBOT_BOOST : PAL_ROBOT;
-    // 上半身のみ1px前傾描画（通常時は0px）
+    const leanX = isFast ? (bot.vx >= 0 ? 1 : -1) : 0;
+    const activePal = isFast ? PAL_ROBOT_BOOST : PAL_ROBOT;
+    // 上半身のみ1px前傾描画（待機時は0px）
     drawSprite(c, bx + leanX, botY, SPRITE_ROBOT.slice(0, 6), activePal, bot.dir < 0);
     drawSprite(c, bx, botY + 6, SPRITE_ROBOT.slice(6), activePal, bot.dir < 0);
 
@@ -1232,6 +1239,8 @@ window.YugenPixelScene = (function () {
     cuteActors.cat.vy = 0;
     cuteActors.cat.squash = 0;
     cyberActors.robot.boostTimer = 0;
+    cyberActors.robot.targetSpeed = ROBOT_IDLE_SPEED;
+    cyberActors.robot.vx = cyberActors.robot.dir * ROBOT_IDLE_SPEED;
     cyberActors.robot.trail = [];
   }
 
@@ -1275,12 +1284,12 @@ window.YugenPixelScene = (function () {
         }
       }
 
-      // 近未来的（futuristic）：ロボットへ推進力を与えて遊歩道全幅をすいすい往復移動
+      // 近未来的（futuristic）：普段0.14からタップで一気に推進（tap:1.85 / hold:2.45 / burst:3.20）
       if (currentTheme === 'futuristic') {
         const bot = cyberActors.robot;
-        const dur = type === 'burst' ? 64 : (type === 'hold' ? 34 : 44);
+        const dur = type === 'burst' ? 34 : (type === 'hold' ? 22 : 24);
         bot.boostTimer = Math.max(bot.boostTimer, dur);
-        bot.targetSpeed = Math.max(bot.targetSpeed, type === 'burst' ? 4.0 : (type === 'hold' ? 3.2 : 2.7));
+        bot.targetSpeed = Math.max(bot.targetSpeed, type === 'burst' ? 3.20 : (type === 'hold' ? 2.45 : 1.85));
         if (type === 'burst') {
           bot.dir *= -1;
         }
