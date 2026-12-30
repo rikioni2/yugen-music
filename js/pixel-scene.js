@@ -55,7 +55,17 @@ window.YugenPixelScene = (function () {
   const cuteActors = {
     steam: Array.from({ length: 5 }, (_, i) => ({
       y: i * 4
-    }))
+    })),
+    cat: {
+      x: 38,
+      y: 0,
+      vx: 0,
+      vy: 0,
+      dir: 1,
+      squash: 0,
+      activeTimer: 0,
+      homeX: 38
+    }
   };
 
   const cyberActors = {
@@ -64,11 +74,18 @@ window.YugenPixelScene = (function () {
       { x: 140, y: 24, speed: 1.25, color: '#E879F9', dir: -1 },
       { x: 74, y: 8, speed: 2.0, color: '#FACC15', dir: 1 }
     ],
-    walkers: [
-      { x: 24, dir: 1, speed: 0.34, isBot: false, coat: '#38BDF8' },
-      { x: 132, dir: -1, speed: 0.28, isBot: false, coat: '#F472B6' },
-      { x: 82, dir: 1, speed: 0.40, isBot: true, coat: '#22D3EE' }
+    people: [
+      { x: 24, dir: 1, speed: 0.34, coat: '#38BDF8' },
+      { x: 132, dir: -1, speed: 0.28, coat: '#F472B6' }
     ],
+    robot: {
+      x: 84,
+      vx: 0.45,
+      dir: 1,
+      boostTimer: 0,
+      targetSpeed: 0.45,
+      trail: []
+    },
     sparks: Array.from({ length: 12 }, (_, i) => ({
       x: 10 + i * 14,
       y: 28 + (i % 4) * 16,
@@ -108,11 +125,13 @@ window.YugenPixelScene = (function () {
     }
   }
 
-  function drawShadow(c, cx, cy, rw) {
+  function drawShadow(c, cx, cy, rw, alpha) {
     c.save();
-    c.globalAlpha = 0.38;
+    c.globalAlpha = typeof alpha === 'number' ? alpha : 0.38;
     px(c, cx - rw, cy, rw * 2, 2, '#07090F');
-    px(c, cx - rw + 2, cy - 1, rw * 2 - 4, 1, '#07090F');
+    if (rw >= 3) {
+      px(c, cx - rw + 2, cy - 1, rw * 2 - 4, 1, '#07090F');
+    }
     c.restore();
   }
 
@@ -172,10 +191,12 @@ window.YugenPixelScene = (function () {
   }
 
   function spawnParticles(theme, type) {
-    const count = type === 'burst' ? 16 : (type === 'hold' ? 4 : 8);
+    const count = theme === 'cute'
+      ? (type === 'burst' ? 18 : (type === 'hold' ? 5 : 10))
+      : (type === 'burst' ? 16 : (type === 'hold' ? 4 : 8));
     const paletteMap = {
       calm: ['#FFF3A1', '#A7F3A0', '#FFD166', '#FFFFFF'],
-      cute: ['#FF6BAE', '#FFD166', '#FFF3A1', '#FFFFFF'],
+      cute: ['#FF5FA2', '#FFD166', '#FF99C8', '#FFF3A1', '#7DD3FC'],
       futuristic: ['#22D3EE', '#E879F9', '#7DD3FC', '#FDE047'],
       night: ['#FCE588', '#93C5FD', '#FFFFFF']
     };
@@ -185,11 +206,23 @@ window.YugenPixelScene = (function () {
     for (let i = 0; i < count; i++) {
       let ox = 16 + Math.random() * (W - 32);
       let oy = floorY - Math.random() * 14;
-      if (theme === 'cute' && screenRect) {
-        // 机・女の子の周辺（テレビ右側や下部）から音符・光を弾ませる
-        const rightRoomX = screenRect.sx + screenRect.sw + 14;
-        ox = rightRoomX < W - 12 ? rightRoomX + (Math.random() - 0.5) * 24 : 20 + Math.random() * (W - 40);
-        oy = floorY - 10 - Math.random() * 16;
+      let vx = (Math.random() - 0.5) * (type === 'burst' ? 1.9 : 1.0);
+      let vy = -(0.55 + Math.random() * (type === 'burst' ? 1.45 : 0.8));
+      let kind = 'spark';
+
+      if (theme === 'cute') {
+        // 女の子・机の左右・窓の下・テレビ右脇まで従来の2〜2.5倍の広範囲から音符をふんわり散らす
+        const minNoteX = screenRect ? Math.max(18, screenRect.sx + screenRect.sw - 22) : Math.floor(W * 0.42);
+        const spanX = Math.max(58, (W - 8) - minNoteX);
+        ox = minNoteX + Math.random() * spanX;
+        oy = (H - 18) - Math.random() * Math.max(46, Math.floor(H * 0.52));
+        // 画面領域内になった場合はテレビ右脇〜下部へ逃がす
+        if (isInsideScreen(ox, oy, 3)) {
+          oy = screenRect ? Math.min(H - 14, screenRect.sy + screenRect.sh + 8 + Math.random() * 18) : floorY;
+        }
+        vx = (Math.random() - 0.5) * (type === 'burst' ? 2.2 : 1.45);
+        vy = -(0.45 + Math.random() * (type === 'burst' ? 1.15 : 0.72));
+        kind = i % 3 === 0 ? 'note_double' : (i % 3 === 1 ? 'note' : 'spark');
       } else if (theme === 'calm') {
         ox = W * 0.5 + (Math.random() - 0.5) * 90;
         oy = floorY - Math.random() * 10;
@@ -198,16 +231,16 @@ window.YugenPixelScene = (function () {
       particles.push({
         x: ox,
         y: oy,
-        vx: (Math.random() - 0.5) * (type === 'burst' ? 1.9 : 1.0),
-        vy: -(0.55 + Math.random() * (type === 'burst' ? 1.45 : 0.8)),
+        vx,
+        vy,
         life: 1,
-        decay: 0.032 + Math.random() * 0.022,
+        decay: theme === 'cute' ? (0.024 + Math.random() * 0.018) : (0.032 + Math.random() * 0.022),
         color: colors[i % colors.length],
-        kind: theme === 'cute' && i % 2 === 0 ? 'note' : 'spark'
+        kind
       });
     }
-    if (particles.length > 54) {
-      particles = particles.slice(particles.length - 54);
+    if (particles.length > 64) {
+      particles = particles.slice(particles.length - 64);
     }
   }
 
@@ -225,7 +258,19 @@ window.YugenPixelScene = (function () {
       if (isInsideScreen(p.x, p.y, 1)) continue;
 
       c.globalAlpha = Math.max(0.25, Math.min(1, p.life));
-      if (p.kind === 'note') {
+      if (p.kind === 'note_double') {
+        // 1px黒輪郭付きの連桁音符 ♫
+        px(c, p.x - 1, p.y - 1, 4, 4, '#2A1424');
+        px(c, p.x + 4, p.y - 2, 4, 4, '#2A1424');
+        px(c, p.x + 1, p.y - 6, 7, 3, '#2A1424');
+        px(c, p.x + 1, p.y - 5, 2, 5, '#2A1424');
+        px(c, p.x + 6, p.y - 6, 2, 5, '#2A1424');
+        px(c, p.x, p.y, 2, 2, p.color);
+        px(c, p.x + 5, p.y - 1, 2, 2, p.color);
+        px(c, p.x + 1, p.y - 4, 1, 4, p.color);
+        px(c, p.x + 6, p.y - 5, 1, 4, p.color);
+        px(c, p.x + 1, p.y - 5, 6, 1, p.color);
+      } else if (p.kind === 'note') {
         // 1px黒輪郭付きのクッキリ音符 ♪
         px(c, p.x - 1, p.y - 1, 5, 4, '#2A1424');
         px(c, p.x + 1, p.y - 5, 4, 6, '#2A1424');
@@ -314,22 +359,52 @@ window.YugenPixelScene = (function () {
   ];
   const PAL_BIRD = { K: '#0D1724', S: '#7DD3FC', W: '#FFFFFF', Y: '#FACC15' };
 
-  // 可愛らしいお部屋の女の子（机に向かって音楽に揺れる・高コントラスト1px輪郭）
-  const SPRITE_GIRL = [
-    '....KKKKKKK....',
-    '...KHHHHHHHK...',
-    '..KHHRRRHHHHK..',
-    '..KHHHHHHHHHK..',
-    '.KHHSSSSSSSHHK.',
-    '.KHHSKSSSKSHHK.',
-    '.KHHPSSSSSPHHK.',
-    '.KHHSSSSSSSHHK.',
-    '..KHKKKKKKKHK..',
-    '..KPPPPPPPPPK..',
-    '.KPPWPPPPPWPPK.',
-    '.KPPPPPPPPPPPK.',
-    '.KPSSPPPPPPSSK.',
-    '..KKKKKKKKKKK..'
+  // 可愛らしいお部屋の女の子（イスに座って膝・脚・靴下・靴まで床に接地して見える姿・タップ非反応）
+  const SPRITE_GIRL_SEATED_OPEN = [
+    '...KKKKKKK......',
+    '..KHHHHHHHK.....',
+    '.KHHRRRHHHHK....',
+    '.KHHHHHHHHHK....',
+    '.KHHSSSSSSHK....',
+    '.KHHSSKSSKHK....',
+    '.KHHSPSSSSHK....',
+    '.KHHSSSSSSHK....',
+    '..KHHKKKKKK.....',
+    '..KPPPPPPPK.....',
+    '..KPPWPPPPPK....',
+    '..KPPPPPPSSK....',
+    '..KPPPPPPPK.....',
+    '..KDDDDDDDDK....',
+    '..KDDDDDDDDDK...',
+    '...KKKKKKKSSK...',
+    '.........KSSK...',
+    '.........KWWK...',
+    '.........KWWK...',
+    '.........KBBBK..',
+    '.........KKKKK..'
+  ];
+  const SPRITE_GIRL_SEATED_BLINK = [
+    '...KKKKKKK......',
+    '..KHHHHHHHK.....',
+    '.KHHRRRHHHHK....',
+    '.KHHHHHHHHHK....',
+    '.KHHSSSSSSHK....',
+    '.KHHSSSSSSHK....',
+    '.KHHSPSSSSHK....',
+    '.KHHSSSSSSHK....',
+    '..KHHKKKKKK.....',
+    '..KPPPPPPPK.....',
+    '..KPPWPPPPPK....',
+    '..KPPPPPPSSK....',
+    '..KPPPPPPPK.....',
+    '..KDDDDDDDDK....',
+    '..KDDDDDDDDDK...',
+    '...KKKKKKKSSK...',
+    '.........KSSK...',
+    '.........KWWK...',
+    '.........KWWK...',
+    '.........KBBBK..',
+    '.........KKKKK..'
   ];
   const PAL_GIRL = {
     K: '#24121D',
@@ -337,37 +412,63 @@ window.YugenPixelScene = (function () {
     R: '#FACC15',
     S: '#FFE4D6',
     P: '#FF6BA8',
-    W: '#FFF5F9'
+    W: '#FFFFFF',
+    D: '#9D4E7B',
+    B: '#6B3A4E'
   };
 
-  // 可愛らしいお部屋の猫（1px黒輪郭・しっぽ独立アニメ）
-  const SPRITE_CAT_OPEN = [
-    '.......KK..KK.',
-    '......KCCKKCCK',
-    '......KCPKKPCK',
-    '.KKKKKKCCCCCCK',
-    'KCCCCCCCKCCKCK',
-    'KCCCCCCCCCCCCK',
-    'KCCWWCCCCCCWCK',
-    'KCCCCCCCCCCCCK',
-    '.KCCCKKKKCCCK.',
-    '..KKK....KKK..'
+  // 可愛らしいお部屋の猫（三角耳2つ・目・鼻・4本足・上に伸びたしっぽ・濃い1px輪郭）
+  const SPRITE_CAT_IDLE_OPEN = [
+    '..KK.....KK..KK.',
+    '.KCCK...KCCKKCCK',
+    '.KCCK...KCPKKPCK',
+    '..KCCK.KCCCCCCCCK',
+    '...KCCKKCCCKCCKCK',
+    '...KCCCCCCCHCCCCK',
+    '..KCCCCWWCCCCWWCK',
+    '..KCCCCCCCCCCCCCK',
+    '..KCCWWWWWWWWCCCK',
+    '..KCCCCCCCCCCCCCK',
+    '..KCCKKCCCCKKCCK.',
+    '..KCCK.KKKK.KCCK.',
+    '..KWWK......KWWK.',
+    '..KKKK......KKKK.'
   ];
-  const SPRITE_CAT_BLINK = [
-    '.......KK..KK.',
-    '......KCCKKCCK',
-    '......KCPKKPCK',
-    '.KKKKKKCCCCCCK',
-    'KCCCCCCCCCCCCK',
-    'KCCCCCCCCCCCCK',
-    'KCCWWCCCCCCWCK',
-    'KCCCCCCCCCCCCK',
-    '.KCCCKKKKCCCK.',
-    '..KKK....KKK..'
+  const SPRITE_CAT_IDLE_BLINK = [
+    '..KK.....KK..KK.',
+    '.KCCK...KCCKKCCK',
+    '.KCCK...KCPKKPCK',
+    '..KCCK.KCCCCCCCCK',
+    '...KCCKKCCCCCCCCK',
+    '...KCCCCCCCHCCCCK',
+    '..KCCCCWWCCCCWWCK',
+    '..KCCCCCCCCCCCCCK',
+    '..KCCWWWWWWWWCCCK',
+    '..KCCCCCCCCCCCCCK',
+    '..KCCKKCCCCKKCCK.',
+    '..KCCK.KKKK.KCCK.',
+    '..KWWK......KWWK.',
+    '..KKKK......KKKK.'
   ];
-  const PAL_CAT = { K: '#241510', C: '#FFB966', P: '#FFA0B8', W: '#FFF5E1' };
+  const SPRITE_CAT_JUMP = [
+    '.KK......KK..KK.',
+    'KCCK....KCCKKCCK',
+    '.KCCK...KCPKKPCK',
+    '..KCCK.KCCCCCCCCK',
+    '...KCCKKCCCKCCKCK',
+    '...KCCCCCCCHCCCCK',
+    '..KCCCCWWCCCCWWCK',
+    '..KCCCCCCCCCCCCCK',
+    '.KCCCWWWWWWWWCCCK',
+    'KCCCKCCCCCCCCKCCK',
+    'KWWK..KKKKKK..KWWK',
+    'KKKK..........KKKK',
+    '..................',
+    '..................'
+  ];
+  const PAL_CAT = { K: '#241510', C: '#FFB85C', P: '#FFA0B8', H: '#FF6B93', W: '#FFFDF6' };
 
-  // 近未来の浮遊ロボット（1px濃紺輪郭＋発光シアンバイザー）
+  // 近未来の浮遊ロボット（1px濃紺輪郭＋発光シアンバイザー・ブースト時発光パレット切替対応）
   const SPRITE_ROBOT = [
     '....KK....',
     '....KM....',
@@ -381,6 +482,7 @@ window.YugenPixelScene = (function () {
     '...KCCK...'
   ];
   const PAL_ROBOT = { K: '#081020', W: '#F1F5F9', C: '#22D3EE', M: '#E879F9' };
+  const PAL_ROBOT_BOOST = { K: '#081020', W: '#FFFFFF', C: '#A5F3FC', M: '#FDE047' };
 
   // 近未来の歩く人（1px濃紺輪郭＋明るいネオンコート）
   const SPRITE_WALKER_A = [
@@ -622,15 +724,19 @@ window.YugenPixelScene = (function () {
       const { sx, sy, sw, sh } = screenRect;
       const rightPanelW = 10;
 
-      // V字アンテナ2本（テレビ上部から伸びる）
-      const antBaseX = sx + Math.floor(sw * 0.45);
+      // V字アンテナ2本（ステージ上端で切れない角度・長さに自動収め）
+      const antBaseX = sx + Math.floor(sw * 0.48);
       const antBaseY = sy - 5;
-      for (let i = 0; i < 9; i++) {
-        px(c, antBaseX - i, antBaseY - i, 1, 1, '#3B2330');
-        px(c, antBaseX + 2 + i, antBaseY - i, 1, 1, '#3B2330');
+      const antH = Math.max(4, Math.min(6, antBaseY - 2));
+      for (let i = 0; i < antH; i++) {
+        const dx = Math.round(i * 1.4);
+        px(c, antBaseX - dx, antBaseY - i, 1, 1, '#3B2330');
+        px(c, antBaseX + 2 + dx, antBaseY - i, 1, 1, '#3B2330');
       }
-      px(c, antBaseX - 9, antBaseY - 9, 2, 2, '#FCE38A');
-      px(c, antBaseX + 10, antBaseY - 9, 2, 2, '#FCE38A');
+      const tipDx = Math.round(antH * 1.4);
+      const tipY = Math.max(1, antBaseY - antH);
+      px(c, antBaseX - tipDx - 1, tipY, 2, 2, '#FCE38A');
+      px(c, antBaseX + 2 + tipDx, tipY, 2, 2, '#FCE38A');
       px(c, antBaseX - 2, antBaseY - 1, 6, 2, '#4E2A3B');
 
       // テレビ外枠（1px濃色アウトライン＋温かなパステルクリーム／木目ベゼル）
@@ -679,45 +785,124 @@ window.YugenPixelScene = (function () {
       }
     }
 
-    // 右側〜手前の机＆女の子＆マグカップ（画面幅に余裕があればテレビ右側、狭ければ右下）
-    const girlAreaX = (screenRect && (screenRect.sx + screenRect.sw + 38 < W))
-      ? Math.min(W - 26, screenRect.sx + screenRect.sw + 18)
-      : W - 36;
-    const deskY = H - 24;
+    // 右側：イスに座って膝〜脚・靴まで床に接地して見える女の子（タップ反応完全オフ）＋横のサイド机＆湯気マグ
+    const groundY = H - 5;
+    const chairX = W - 40;
+    const deskX = W - 21;
+    const deskY = groundY - 14;
 
-    // 机と椅子
-    px(c, girlAreaX - 6, deskY, 30, 4, '#2B1622');
-    px(c, girlAreaX - 5, deskY + 1, 28, 2, '#D9A077');
-    px(c, girlAreaX - 3, deskY + 4, 3, 14, '#7D5338');
-    px(c, girlAreaX + 18, deskY + 4, 3, 14, '#7D5338');
+    // イス（背もたれ・座面・床まで届く脚）
+    drawShadow(c, chairX + 7, groundY, 7, 0.3);
+    px(c, chairX, groundY - 19, 3, 19, '#2B1622'); // 背もたれ＆後脚アウトライン
+    px(c, chairX + 1, groundY - 18, 1, 18, '#B87B56');
+    px(c, chairX + 1, groundY - 9, 13, 3, '#2B1622'); // 座面
+    px(c, chairX + 2, groundY - 8, 11, 1, '#E89AB8');
+    px(c, chairX + 11, groundY - 7, 3, 7, '#2B1622'); // 前脚
+    px(c, chairX + 12, groundY - 6, 1, 6, '#B87B56');
+
+    // 女の子（イスに静かに座る固定姿・まばたきのみ・タップ／ホールド／バーストで一切動かさない）
+    const girlBlink = !reduced && (t % 84 < 3);
+    drawSprite(
+      c,
+      chairX + 1,
+      groundY - 21,
+      girlBlink ? SPRITE_GIRL_SEATED_BLINK : SPRITE_GIRL_SEATED_OPEN,
+      PAL_GIRL,
+      false
+    );
+
+    // サイド机（女の子のすぐ横・足を塞がない位置、床に接地）
+    px(c, deskX, deskY, 17, 4, '#2B1622');
+    px(c, deskX + 1, deskY + 1, 15, 2, '#D9A077');
+    px(c, deskX + 2, deskY + 4, 3, groundY - (deskY + 4), '#2B1622');
+    px(c, deskX + 3, deskY + 4, 1, groundY - (deskY + 4), '#A66F4C');
+    px(c, deskX + 12, deskY + 4, 3, groundY - (deskY + 4), '#2B1622');
+    px(c, deskX + 13, deskY + 4, 1, groundY - (deskY + 4), '#A66F4C');
 
     // 湯気の立つマグカップ
-    const mugX = girlAreaX + 16;
+    const mugX = deskX + 5;
     const mugY = deskY - 5;
     px(c, mugX - 1, mugY - 1, 7, 6, '#2B1622');
     px(c, mugX, mugY, 5, 4, '#FFFFFF');
+    px(c, mugX + 5, mugY + 1, 1, 2, '#FFFFFF');
     cuteActors.steam.forEach((st, idx) => {
-      const syOff = reduced ? (idx * 3) : ((st.y + t * 0.25) % 12);
-      c.globalAlpha = 0.65;
+      const syOff = reduced ? (idx * 3) : ((st.y + t * 0.22) % 12);
+      c.globalAlpha = 0.68;
       px(c, mugX + 1 + Math.round(Math.sin(t * 0.14 + idx)), mugY - 2 - syOff, 2, 1, '#FFFFFF');
     });
     c.globalAlpha = 1;
 
-    // 主役1：机で音楽に合わせて揺れる女の子（1px輪郭＋1.5倍サイズ）
-    const bob = reduced ? 0 : Math.round(Math.sin(t * 0.2) * (1.2 + pulseEnergy * 2.2));
-    drawSprite(c, girlAreaX - 2, deskY - 13 + bob, SPRITE_GIRL, PAL_GIRL, false);
+    // 左の猫：タップ／ホールド／バーストでラグ〜机の手前まで左右にぴょんぴょん放物線ジャンプ
+    const cat = cuteActors.cat;
+    const catMinX = 8;
+    const catMaxX = Math.max(48, chairX - 24);
+    const catGroundY = H - 6;
 
-    // 主役2：ラグの上でしっぽを大きく振る猫（1px輪郭＋接地影）
-    const catX = 34;
-    const catY = H - 18;
-    const catPerk = pulseEnergy > 0.28 ? Math.round(pulseEnergy * 3) : 0;
-    const catBlink = !reduced && (t % 68 < 4);
-    const tailWag = reduced ? 0 : Math.round(Math.sin(t * 0.26) * 2.5);
-    drawShadow(c, catX + 7, catY + 9, 7);
-    // しっぽ（1px輪郭付き）
-    px(c, catX - 4, catY + 3 + tailWag, 5, 4, '#241510');
-    px(c, catX - 3, catY + 4 + tailWag, 4, 2, '#E89B48');
-    drawSprite(c, catX, catY - catPerk, catBlink ? SPRITE_CAT_BLINK : SPRITE_CAT_OPEN, PAL_CAT, false);
+    if (!reduced) {
+      if (cat.squash > 0) cat.squash -= 1;
+      if (cat.activeTimer > 0) {
+        cat.activeTimer -= 1;
+      }
+
+      // 物理更新（重力＆バウンド）
+      if (cat.y > 0 || cat.vy < 0) {
+        cat.x += cat.vx;
+        cat.y -= cat.vy;
+        cat.vy += 0.56; // 重力
+        if (cat.x <= catMinX) {
+          cat.x = catMinX;
+          cat.dir = 1;
+          cat.vx = Math.abs(cat.vx);
+        } else if (cat.x >= catMaxX) {
+          cat.x = catMaxX;
+          cat.dir = -1;
+          cat.vx = -Math.abs(cat.vx);
+        }
+        if (cat.y <= 0) {
+          cat.y = 0;
+          cat.vy = 0;
+          cat.squash = 2; // 着地時の1px潰れ
+          if (cat.activeTimer > 4) {
+            // 次のジャンプへ自然に向き＆勢いを切り替え
+            if (cat.x > catMaxX - 10) cat.dir = -1;
+            else if (cat.x < catMinX + 10) cat.dir = 1;
+            else if (Math.random() < 0.35) cat.dir *= -1;
+            cat.vx = cat.dir * (1.45 + Math.random() * 0.85);
+            cat.vy = -(3.1 + Math.random() * 1.15);
+          } else {
+            cat.vx *= 0.4;
+          }
+        }
+      } else if (cat.activeTimer > 0) {
+        // 地上かつアクティブ時はすぐ次の小ジャンプへ
+        cat.vx = cat.dir * (1.5 + Math.random() * 0.7);
+        cat.vy = -(3.2 + Math.random() * 1.0);
+      } else {
+        // タップ途切れ後はラグ上の定位置（homeX）へ穏やかに戻って落ち着く
+        const dxHome = cat.homeX - cat.x;
+        if (Math.abs(dxHome) > 1.2) {
+          cat.dir = dxHome > 0 ? 1 : -1;
+          cat.x += cat.dir * 0.55;
+        } else {
+          cat.x = cat.homeX;
+          cat.dir = 1;
+          cat.vx = 0;
+        }
+      }
+    }
+
+    const cx = Math.floor(cat.x);
+    const jumpH = Math.max(0, Math.round(cat.y));
+    const shadowW = Math.max(3, Math.round(7 - jumpH * 0.22));
+    const shadowAlpha = Math.max(0.14, 0.38 - jumpH * 0.012);
+    drawShadow(c, cx + 8, catGroundY, shadowW, shadowAlpha);
+
+    const catBlink = !reduced && jumpH === 0 && (t % 70 < 4);
+    const catSprite = jumpH > 1
+      ? SPRITE_CAT_JUMP
+      : (catBlink ? SPRITE_CAT_IDLE_BLINK : SPRITE_CAT_IDLE_OPEN);
+    const squashOffsetY = cat.squash > 0 && jumpH === 0 ? 1 : 0;
+    drawSprite(c, cx, catGroundY - 14 - jumpH + squashOffsetY, catSprite, PAL_CAT, cat.dir < 0);
   }
 
   /* =========================================================
@@ -824,32 +1009,87 @@ window.YugenPixelScene = (function () {
     px(c, 0, walkY + 12, W, 1, '#E879F9');
     c.globalAlpha = 1;
 
-    // 主役：歩く人＆浮遊ロボット（1px輪郭＋接地影・1.5倍サイズ）
-    cyberActors.walkers.forEach((w, idx) => {
+    // 1) 奥レイヤー：遊歩道を歩く2人の人物
+    const groundY = H - 5;
+    cyberActors.people.forEach((p, idx) => {
       if (!reduced) {
-        w.x += w.dir * (w.speed + pulseEnergy * 0.25);
-        if (w.x > W - 18) w.dir = -1;
-        if (w.x < 10) w.dir = 1;
+        p.x += p.dir * p.speed;
+        if (p.x > W - 18) p.dir = -1;
+        if (p.x < 10) p.dir = 1;
       }
-      const wx = Math.floor(w.x);
-      const groundY = H - 5;
-      if (w.isBot) {
-        const hover = reduced ? 0 : Math.round(Math.sin(t * 0.24) * 2 + pulseEnergy * 3);
-        drawShadow(c, wx + 5, groundY, 5);
-        drawSprite(c, wx, groundY - 12 - hover, SPRITE_ROBOT, PAL_ROBOT, w.dir < 0);
-      } else {
-        const stepA = !reduced && ((t + idx * 6) % 10 < 5);
-        drawShadow(c, wx + 4, groundY, 4);
-        drawSprite(
-          c,
-          wx,
-          groundY - 9 - (pulseEnergy > 0.35 ? 1 : 0),
-          stepA ? SPRITE_WALKER_A : SPRITE_WALKER_B,
-          { K: '#050812', S: '#FFE4D6', C: w.coat, W: '#F8FAFC' },
-          w.dir < 0
-        );
-      }
+      const wx = Math.floor(p.x);
+      const stepA = !reduced && ((t + idx * 6) % 10 < 5);
+      drawShadow(c, wx + 4, groundY - 2, 4, 0.34);
+      drawSprite(
+        c,
+        wx,
+        groundY - 11,
+        stepA ? SPRITE_WALKER_A : SPRITE_WALKER_B,
+        { K: '#050812', S: '#FFE4D6', C: p.coat, W: '#F8FAFC' },
+        p.dir < 0
+      );
     });
+
+    // 2) 手前レイヤー：タップ連動で遊歩道全幅をすいすい往復する浮遊ロボット＋ネオン光跡
+    const bot = cyberActors.robot;
+    const botMinX = 8;
+    const botMaxX = W - 20;
+    const isBoosted = bot.boostTimer > 0;
+
+    if (!reduced) {
+      if (bot.boostTimer > 0) {
+        bot.boostTimer -= 1;
+      } else {
+        bot.targetSpeed = Math.max(0.45, bot.targetSpeed * 0.94);
+      }
+
+      // 端付近で滑らかに減速折り返し
+      if (bot.x >= botMaxX && bot.dir > 0) {
+        bot.dir = -1;
+      } else if (bot.x <= botMinX && bot.dir < 0) {
+        bot.dir = 1;
+      }
+
+      const desiredVx = bot.dir * bot.targetSpeed;
+      bot.vx += (desiredVx - bot.vx) * 0.22;
+      bot.x = Math.max(botMinX, Math.min(botMaxX, bot.x + bot.vx));
+
+      // 移動トレイルを記録（高速移動中は最大4点）
+      if (isBoosted || Math.abs(bot.vx) > 0.85) {
+        bot.trail.unshift({ x: bot.x, dir: bot.dir });
+        if (bot.trail.length > 4) bot.trail.pop();
+      } else if (bot.trail.length > 0) {
+        bot.trail.pop();
+      }
+    }
+
+    const bx = Math.floor(bot.x);
+    const hover = reduced ? 0 : Math.round(Math.sin(t * (isBoosted ? 0.42 : 0.22)) * (isBoosted ? 2.2 : 1.5));
+    const botY = groundY - 12 - hover;
+
+    // 進行方向と逆側にネオンシアンの短いライトトレイル＆噴射光粒
+    bot.trail.forEach((tr, idx) => {
+      const fade = (4 - idx) / 5;
+      const tailX = Math.floor(tr.x) + (tr.dir > 0 ? -3 - idx * 3 : 10 + idx * 3);
+      c.globalAlpha = fade * 0.72;
+      px(c, tailX, botY + 5, 3, 2, '#22D3EE');
+      px(c, tailX + (tr.dir > 0 ? -1 : 2), botY + 8, 2, 1, idx % 2 === 0 ? '#E879F9' : '#7DD3FC');
+    });
+    c.globalAlpha = 1;
+
+    // ブースト中は頭頂アンテナとバイザーの輝度をアップ＋進行方向へ1px前傾
+    drawShadow(c, bx + 5, groundY, isBoosted ? 6 : 5, 0.42);
+    if (isBoosted) {
+      c.globalAlpha = 0.35;
+      px(c, bx + 2, botY - 2, 6, 4, '#FDE047');
+      px(c, bx + 1, botY + 4, 8, 4, '#22D3EE');
+      c.globalAlpha = 1;
+    }
+    const leanX = (!reduced && Math.abs(bot.vx) > 1.0) ? (bot.vx > 0 ? 1 : -1) : 0;
+    const activePal = isBoosted ? PAL_ROBOT_BOOST : PAL_ROBOT;
+    // 上半身のみ1px前傾描画（通常時は0px）
+    drawSprite(c, bx + leanX, botY, SPRITE_ROBOT.slice(0, 6), activePal, bot.dir < 0);
+    drawSprite(c, bx, botY + 6, SPRITE_ROBOT.slice(6), activePal, bot.dir < 0);
 
     // 漂う光粒
     cyberActors.sparks.forEach((sp, idx) => {
@@ -987,6 +1227,12 @@ window.YugenPixelScene = (function () {
     particles = [];
     pulseEnergy = 0;
     holdGlow = 0;
+    cuteActors.cat.activeTimer = 0;
+    cuteActors.cat.y = 0;
+    cuteActors.cat.vy = 0;
+    cuteActors.cat.squash = 0;
+    cyberActors.robot.boostTimer = 0;
+    cyberActors.robot.trail = [];
   }
 
   function setTheme(themeName) {
@@ -1016,6 +1262,29 @@ window.YugenPixelScene = (function () {
     }
     if (!prefersReducedMotion()) {
       spawnParticles(currentTheme, type || 'tap');
+
+      // 可愛らしい（cute）：左の猫を左右にぴょんぴょん飛び回らせる（女の子は一切動かさない）
+      if (currentTheme === 'cute') {
+        const cat = cuteActors.cat;
+        const dur = type === 'burst' ? 68 : (type === 'hold' ? 36 : 46);
+        cat.activeTimer = Math.max(cat.activeTimer, dur);
+        if (cat.y <= 3) {
+          if (Math.random() < 0.45) cat.dir *= -1;
+          cat.vx = cat.dir * (type === 'burst' ? 2.4 : 1.75 + Math.random() * 0.6);
+          cat.vy = -(type === 'burst' ? 4.5 : 3.5 + Math.random() * 0.9);
+        }
+      }
+
+      // 近未来的（futuristic）：ロボットへ推進力を与えて遊歩道全幅をすいすい往復移動
+      if (currentTheme === 'futuristic') {
+        const bot = cyberActors.robot;
+        const dur = type === 'burst' ? 64 : (type === 'hold' ? 34 : 44);
+        bot.boostTimer = Math.max(bot.boostTimer, dur);
+        bot.targetSpeed = Math.max(bot.targetSpeed, type === 'burst' ? 4.0 : (type === 'hold' ? 3.2 : 2.7));
+        if (type === 'burst') {
+          bot.dir *= -1;
+        }
+      }
     } else {
       drawFrame();
     }
