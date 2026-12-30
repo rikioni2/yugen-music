@@ -2,6 +2,7 @@ window.YugenSound = (function () {
   let ctx = null;
   let master = null;
   let openBoostBus = null;
+  let stampBoostBus = null;
   let delayNode = null;
   let demoTimer = null;
   let kizamuSacred = true;
@@ -65,6 +66,19 @@ window.YugenSound = (function () {
         openBoostBus.gain.value = 1.25;
         openBoostBus.connect(openLimiter);
         openLimiter.connect(ctx.destination);
+
+        // 押印（スタンプ）音の専用ブースト＆ピーク保護リミッター経路（master/comp非経由）
+        const stampLimiter = ctx.createDynamicsCompressor();
+        stampLimiter.threshold.value = -2;
+        stampLimiter.knee.value = 4;
+        stampLimiter.ratio.value = 12;
+        stampLimiter.attack.value = 0.002;
+        stampLimiter.release.value = 0.06;
+
+        stampBoostBus = ctx.createGain();
+        stampBoostBus.gain.value = 2.6;
+        stampBoostBus.connect(stampLimiter);
+        stampLimiter.connect(ctx.destination);
       }
       if (ctx.state === 'suspended') {
         ctx.resume().catch(() => {});
@@ -484,70 +498,92 @@ window.YugenSound = (function () {
     return playRecordSpinSound(durationMs);
   }
 
-  // スタンプ着弾前の「溜め（タメ）」の控えめな上昇気配音
+  // スタンプ着弾前の「溜め（タメ）」の控えめな上昇気配音（専用バス経由でスマホでも聴き取れる音量へ）
   function playStampTensionCue() {
     if (!kizamuSacred || !userInteracted) return;
     const ac = ensureCtx();
     if (!ac) return;
 
-    const now = ac.currentTime;
-    const osc = ac.createOscillator();
-    const g = ac.createGain();
-    osc.type = 'sine';
-    osc.frequency.setValueAtTime(250, now);
-    osc.frequency.exponentialRampToValueAtTime(470, now + 0.44);
-    g.gain.setValueAtTime(0.0001, now);
-    g.gain.linearRampToValueAtTime(0.032, now + 0.34);
-    g.gain.exponentialRampToValueAtTime(0.0001, now + 0.48);
-    osc.connect(g);
-    g.connect(master);
-    osc.start(now);
-    osc.stop(now + 0.5);
+    const triggerCue = () => {
+      if (!kizamuSacred) return;
+      const now = ac.currentTime;
+      const target = stampBoostBus || master;
+      const osc = ac.createOscillator();
+      const g = ac.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(280, now);
+      osc.frequency.exponentialRampToValueAtTime(520, now + 0.44);
+      g.gain.setValueAtTime(0.0001, now);
+      g.gain.linearRampToValueAtTime(0.085, now + 0.34);
+      g.gain.exponentialRampToValueAtTime(0.0001, now + 0.48);
+      osc.connect(g);
+      g.connect(target);
+      osc.start(now);
+      osc.stop(now + 0.5);
+    };
+
+    if (ac.state === 'suspended') {
+      ac.resume().then(triggerCue).catch(() => {});
+    } else {
+      triggerCue();
+    }
   }
 
-  // 感性カード保存時の「物理スタンプ着弾音」（効果音OFF時は無音・ユーザー操作後のみ発音）
-  function playStampSound() {
-    if (!kizamuSacred || !userInteracted) return;
-    const ac = ensureCtx();
-    if (!ac) return;
-
+  function triggerStampImpactNodes(ac) {
+    if (!kizamuSacred || !ac) return;
     const now = ac.currentTime;
+    const target = stampBoostBus || master;
 
-    // 1. 重みのある低い着弾ドン音（152Hz → 42Hz へのパンチある急降下）
+    // 1. 重みのある低域着弾ボディ（160Hz → 44Hz：旧0.26×0.72 → 新1.0×2.6 ≒ 約10倍＋リミッター保護）
     const bodyOsc = ac.createOscillator();
     const bodyGain = ac.createGain();
     bodyOsc.type = 'sine';
-    bodyOsc.frequency.setValueAtTime(152, now);
-    bodyOsc.frequency.exponentialRampToValueAtTime(42, now + 0.14);
+    bodyOsc.frequency.setValueAtTime(160, now);
+    bodyOsc.frequency.exponentialRampToValueAtTime(44, now + 0.16);
     bodyGain.gain.setValueAtTime(0.001, now);
-    bodyGain.gain.linearRampToValueAtTime(0.26, now + 0.007);
-    bodyGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.22);
+    bodyGain.gain.linearRampToValueAtTime(1.0, now + 0.006);
+    bodyGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.24);
     bodyOsc.connect(bodyGain);
-    bodyGain.connect(master);
+    bodyGain.connect(target);
     bodyOsc.start(now);
-    bodyOsc.stop(now + 0.25);
+    bodyOsc.stop(now + 0.26);
 
+    // 2. スマホ内蔵スピーカー向け中域パンチ（195Hz → 75Hz：旧0.11 → 新0.88）
     const punchOsc = ac.createOscillator();
     const punchGain = ac.createGain();
     punchOsc.type = 'triangle';
-    punchOsc.frequency.setValueAtTime(140, now);
-    punchOsc.frequency.exponentialRampToValueAtTime(46, now + 0.085);
+    punchOsc.frequency.setValueAtTime(195, now);
+    punchOsc.frequency.exponentialRampToValueAtTime(75, now + 0.105);
     punchGain.gain.setValueAtTime(0.001, now);
-    punchGain.gain.linearRampToValueAtTime(0.11, now + 0.005);
-    punchGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.11);
+    punchGain.gain.linearRampToValueAtTime(0.88, now + 0.004);
+    punchGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.13);
     punchOsc.connect(punchGain);
-    punchGain.connect(master);
+    punchGain.connect(target);
     punchOsc.start(now);
-    punchOsc.stop(now + 0.13);
+    punchOsc.stop(now + 0.15);
 
-    // 2. 乾いた印影・紙打ちの短いアタック音（フィルタ整形ノイズバースト）
+    // 2b. 硬質な印鑑の輪郭アタック（380Hz → 120Hz、50msの鋭い立ち上がり）
+    const crackOsc = ac.createOscillator();
+    const crackGain = ac.createGain();
+    crackOsc.type = 'triangle';
+    crackOsc.frequency.setValueAtTime(380, now);
+    crackOsc.frequency.exponentialRampToValueAtTime(120, now + 0.045);
+    crackGain.gain.setValueAtTime(0.001, now);
+    crackGain.gain.linearRampToValueAtTime(0.55, now + 0.003);
+    crackGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.055);
+    crackOsc.connect(crackGain);
+    crackGain.connect(target);
+    crackOsc.start(now);
+    crackOsc.stop(now + 0.065);
+
+    // 3. 乾いた印影・紙打ちアタックノイズ（600Hz〜2.2kHz帯域を明瞭化・旧0.22 → 新0.92）
     try {
-      const noiseDur = 0.065;
+      const noiseDur = 0.085;
       const sampleCount = Math.max(1, Math.floor(ac.sampleRate * noiseDur));
       const noiseBuf = ac.createBuffer(1, sampleCount, ac.sampleRate);
       const ch = noiseBuf.getChannelData(0);
       for (let i = 0; i < sampleCount; i++) {
-        const env = Math.pow(1 - i / sampleCount, 2.2);
+        const env = Math.pow(1 - i / sampleCount, 1.8);
         ch[i] = (Math.random() * 2 - 1) * env;
       }
       const noiseSrc = ac.createBufferSource();
@@ -555,29 +591,43 @@ window.YugenSound = (function () {
 
       const bp = ac.createBiquadFilter();
       bp.type = 'bandpass';
-      bp.frequency.setValueAtTime(920, now);
-      bp.Q.setValueAtTime(1.1, now);
+      bp.frequency.setValueAtTime(1250, now);
+      bp.Q.setValueAtTime(0.85, now);
 
       const lp = ac.createBiquadFilter();
       lp.type = 'lowpass';
-      lp.frequency.setValueAtTime(1850, now);
+      lp.frequency.setValueAtTime(2400, now);
 
       const noiseGain = ac.createGain();
       noiseGain.gain.setValueAtTime(0.001, now);
-      noiseGain.gain.linearRampToValueAtTime(0.22, now + 0.004);
+      noiseGain.gain.linearRampToValueAtTime(0.92, now + 0.003);
       noiseGain.gain.exponentialRampToValueAtTime(0.0001, now + noiseDur);
 
       noiseSrc.connect(bp);
       bp.connect(lp);
       lp.connect(noiseGain);
-      noiseGain.connect(master);
+      noiseGain.connect(target);
       noiseSrc.start(now);
       noiseSrc.stop(now + noiseDur + 0.01);
     } catch (_) {}
 
-    // 3. ごく控えめな金属／箔の余韻
-    playTone(1318.51, 0.025, 0.52, 'sine', 0.032, true);
-    playTone(1975.53, 0.06, 0.62, 'triangle', 0.024, true);
+    // 4. 控えめな金属／箔の余韻（専用バス経由で旧0.032/0.024 → 新0.14/0.10）
+    playTone(1318.51, 0.025, 0.52, 'sine', 0.14, false, target);
+    playTone(1975.53, 0.06, 0.62, 'triangle', 0.10, false, target);
+  }
+
+  // 感性カード保存時の「物理スタンプ着弾音」（専用ブーストバス＆リミッター・効果音OFF時は無音）
+  function playStampSound() {
+    if (!kizamuSacred || !userInteracted) return;
+    const ac = ensureCtx();
+    if (!ac) return;
+
+    // setTimeout内でsuspendedになっていた場合はresume完了直後に発音（無音落ち防止）
+    if (ac.state === 'suspended') {
+      ac.resume().then(() => triggerStampImpactNodes(ac)).catch(() => {});
+    } else {
+      triggerStampImpactNodes(ac);
+    }
   }
 
   function startDemoLoop() {
@@ -618,6 +668,12 @@ window.YugenSound = (function () {
     playRecordSpinStart,
     playStampTensionCue,
     playStampSound,
+    resumeCtx() {
+      const ac = ensureCtx();
+      if (ac && ac.state === 'suspended') {
+        ac.resume().catch(() => {});
+      }
+    },
     startDemoLoop,
     stopDemoLoop,
     setKizamuSacred(flag) {

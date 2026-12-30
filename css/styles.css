@@ -3311,3 +3311,186 @@ body.theme-futuristic .letter-reason-line {
   border-radius: 999px;
   cursor: pointer;
 }
+.debug-rec-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+/* =========================================================
+   v19: シェアボタン ＆ 0タップ2択フィードバック ＆ フィードバック管理
+   ========================================================= */
+.stamp-mark-wrap[data-action="replay-stamp-sound"] {
+  pointer-events: auto;
+  cursor: pointer;
+}
+.btn-share-gold {
+  width: 100%;
+  border: 1px solid rgba(255, 240, 184, 0.7);
+  border-radius: 12px;
+  padding: 11px 14px;
+  font-size: 0.84rem;
+  font-weight: 800;
+  cursor: pointer;
+  color: #231606;
+  background: linear-gradient(135deg, #FCE3A1 0%, #D9A43D 100%);
+  box-shadow: 0 6px 18px rgba(217, 164, 61, 0.28);
+  transition: transform 0.14s ease, opacity 0.15s ease;
+}
+.btn-share-gold:active { transform: scale(0.98); }
+.btn-share-gold:disabled { opacity: 0.6; cursor: wait; }
+
+.btn-share-mini {
+  border-color: rgba(212, 165, 68, 0.55);
+  color: var(--primary);
+  font-weight: 800;
+}
+
+/* 0タップ振り返りモーダル（#stampModal 共有） */
+.zero-tap-card {
+  background: linear-gradient(155deg, #171B26 0%, #0E1118 100%);
+  border: 1px solid rgba(212, 175, 55, 0.36);
+  border-radius: 18px;
+  padding: 18px 16px;
+  color: #F6EFE0;
+  text-align: left;
+  box-shadow: 0 18px 40px rgba(0, 0, 0, 0.5);
+}
+.zero-tap-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+.zero-tap-slot {
+  font-size: 0.72rem;
+  font-weight: 800;
+  color: #F4D57A;
+}
+.zero-tap-title {
+  margin: 0;
+  font-size: 1.15rem;
+  font-weight: 900;
+  color: #FFF9EB;
+  line-height: 1.35;
+}
+.zero-tap-artist {
+  margin-top: 4px;
+  font-size: 0.82rem;
+  color: #CFC3A8;
+  font-weight: 700;
+}
+.zero-tap-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-top: 10px;
+}
+.zero-tap-tag {
+  font-size: 0.66rem;
+  font-weight: 700;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.08);
+  color: #F4DE9B;
+  border: 1px solid rgba(212, 175, 55, 0.32);
+}
+.zero-tap-note {
+  margin: 10px 0 0;
+  font-size: 0.75rem;
+  line-height: 1.55;
+  color: #D5CCB8;
+  max-height: 86px;
+  overflow-y: auto;
+}
+.zero-tap-guide {
+  margin: 14px 0 0;
+  padding-top: 12px;
+  border-top: 1px dashed rgba(212, 175, 55, 0.28);
+  font-size: 0.75rem;
+  font-weight: 700;
+  color: #F4DE9B;
+  line-height: 1.48;
+}
+.btn-zero-like {
+  width: 100%;
+  border: 1px solid rgba(244, 213, 122, 0.65);
+  border-radius: 12px;
+  padding: 12px 14px;
+  font-size: 0.84rem;
+  font-weight: 800;
+  cursor: pointer;
+  color: #221606;
+  background: linear-gradient(135deg, #FCE5A2, #D8A43C);
+}
+.btn-zero-dislike {
+  width: 100%;
+  border: 1px solid rgba(224, 108, 108, 0.52);
+  border-radius: 12px;
+  padding: 11px 14px;
+  font-size: 0.82rem;
+  font-weight: 800;
+  cursor: pointer;
+  color: #FFD7D7;
+  background: rgba(196, 62, 62, 0.22);
+}
+
+/* 耳の傾向パネル内のフィードバック見直し・解除リスト */
+.fb-manage-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 180px;
+  overflow-y: auto;
+}
+.fb-manage-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+}
+.fb-manage-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex: 1;
+}
+.fb-pill {
+  flex-shrink: 0;
+  font-size: 0.6rem;
+  font-weight: 800;
+  padding: 2px 6px;
+  border-radius: 999px;
+}
+.fb-pill.is-like {
+  background: rgba(244, 213, 122, 0.2);
+  color: #FCE3A1;
+}
+.fb-pill.is-dislike {
+  background: rgba(224, 96, 96, 0.22);
+  color: #FFC6C6;
+}
+.fb-manage-title {
+  font-size: 0.67rem;
+  color: #EAE1CA;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.fb-remove-btn {
+  flex-shrink: 0;
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  background: transparent;
+  color: #D8CCA8;
+  font-size: 0.63rem;
+  font-weight: 700;
+  padding: 3px 8px;
+  border-radius: 999px;
+  cursor: pointer;
+}

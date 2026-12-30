@@ -1,6 +1,7 @@
 (function () {
   const DB = window.YugenDB;
   const REC = window.YugenRecommender;
+  const SHARE = window.YugenShare;
   const MAX_BOOST = (DB && DB.MAX_BOOST) || 20;
   const MAX_TAGS = (DB && DB.MAX_TAGS) || 3;
   const MAX_TAPS = 1000; // firestore.rules の taps.size() <= 1000 制約と完全一致
@@ -10,6 +11,7 @@
   const PWA_BANNER_DISMISSED_KEY = 'yugen_pwa_banner_dismissed';
   const SEED_TAGS_STORAGE_KEY = 'yugen_seed_tags';
   const FAILED_TRACKS_STORAGE_KEY = 'yugen_failed_tracks_by_day';
+  const TRACK_FEEDBACK_STORAGE_KEY = 'yugen_track_feedback_v1';
   const MAX_ERROR_AUTO_RETRIES = 3;
   const isDebugMode = (() => {
     try {
@@ -44,6 +46,69 @@
     try {
       localStorage.setItem(SEED_TAGS_STORAGE_KEY, JSON.stringify((tags || []).slice(0, 3)));
     } catch (_) {}
+  }
+
+  function loadTrackFeedbackFromStorage() {
+    try {
+      const raw = localStorage.getItem(TRACK_FEEDBACK_STORAGE_KEY);
+      if (!raw) return [];
+      const parsed = JSON.parse(raw);
+      if (!Array.isArray(parsed)) return [];
+      return parsed.filter((item) => item && (item.sentiment === 'liked_quiet' || item.sentiment === 'dislike'));
+    } catch (_) {
+      return [];
+    }
+  }
+
+  function saveTrackFeedbackToStorage(list) {
+    try {
+      localStorage.setItem(TRACK_FEEDBACK_STORAGE_KEY, JSON.stringify((list || []).slice(0, 200)));
+    } catch (_) {}
+  }
+
+  function getTrackFeedbackKey(item) {
+    if (!item) return '';
+    return String(item.youtubeId || item.trackId || item.id || '');
+  }
+
+  function upsertTrackFeedback(track, sentiment) {
+    if (!track || (sentiment !== 'liked_quiet' && sentiment !== 'dislike')) return;
+    const key = getTrackFeedbackKey(track);
+    if (!key) return;
+
+    const tags = Array.isArray(track.tags) && track.tags.length > 0
+      ? track.tags.slice(0, 3)
+      : String(track.genre || '').split('/').map((s) => s.trim()).filter(Boolean).slice(0, 3);
+    const genres = Array.isArray(track.genres)
+      ? track.genres.slice(0, 3)
+      : tags.filter((t) => GENRE_TAGS.includes(t)).slice(0, 3);
+    const moods = Array.isArray(track.moods)
+      ? track.moods.slice(0, 3)
+      : tags.filter((t) => MOOD_TAGS.includes(t)).slice(0, 3);
+
+    const entry = {
+      trackId: String(track.id || track.trackId || ''),
+      youtubeId: String(track.youtubeId || ''),
+      title: String(track.title || 'Untitled'),
+      artistName: String(track.artistName || track.artist || 'Unknown Artist'),
+      artist: String(track.artistName || track.artist || 'Unknown Artist'),
+      tags,
+      genres,
+      moods,
+      sentiment,
+      updatedAt: Date.now()
+    };
+
+    const next = (state.trackFeedback || []).filter((item) => getTrackFeedbackKey(item) !== key);
+    next.unshift(entry);
+    state.trackFeedback = next;
+    saveTrackFeedbackToStorage(next);
+  }
+
+  function removeTrackFeedbackByKey(key) {
+    if (!key) return;
+    state.trackFeedback = (state.trackFeedback || []).filter((item) => getTrackFeedbackKey(item) !== key);
+    saveTrackFeedbackToStorage(state.trackFeedback);
   }
 
   function getDeliveryDateKeyNow() {
@@ -95,6 +160,13 @@
     rerollNonce: 0,
     seedTags: loadSeedTagsFromStorage(),
     seedTagsOpen: false,
+    trackFeedback: loadTrackFeedbackFromStorage(),
+    feedbackListOpen: false,
+    zeroTapTrack: null,
+    activeStampCard: null,
+    activeStampShareOpts: null,
+    cachedShareBlob: null,
+    shareBusy: false,
     failedTrackIdsSession: new Set(),
     failedYtIdsSession: new Set(),
     revealedTracks: {},
@@ -431,13 +503,15 @@
     }
 
     const jstHour = getJstHourFromCard(card);
-    if (jstHour >= 21 || jstHour < 4) {
+    const isMidnight = jstHour >= 21 || jstHour < 4;
+    if (isMidnight) {
       classes.push('card-tex-midnight');
       chips.push('🌙 深夜帯');
     }
 
     return {
       slot,
+      isMidnight,
       className: classes.join(' '),
       chipsHtml: chips.map((c) => `<span class="card-tex-chip">${esc(c)}</span>`).join('')
     };
@@ -777,7 +851,13 @@
     if (!modal || !body || !card) return;
 
     clearStampTimers();
+    if (window.YugenSound && typeof window.YugenSound.resumeCtx === 'function') {
+      window.YugenSound.resumeCtx();
+    }
     state.stampPendingTrackId = card.trackId || null;
+    state.zeroTapTrack = null;
+    state.activeStampCard = card;
+    state.cachedShareBlob = null;
 
     const dur = Math.max(1, card.duration || 60);
     const tex = getCardTextureMeta(card, opts.slot);
@@ -801,6 +881,12 @@
       ? opts.projectedCount
       : (getRealSavedCards().length + 1);
     const masteryRank = getMasteryRank(projectedCount);
+    state.activeStampShareOpts = {
+      slot: tex.slot || 'メイン枠',
+      isMidnight: !!tex.isMidnight,
+      rank: masteryRank,
+      note: opts.note || card.note || ''
+    };
     let diagHookText = '';
     if (projectedCount <= 4) {
       diagHookText = `🎧 あと ${5 - projectedCount} 曲で「基本診断」＆「ブロンズ刻印」解放`;
@@ -827,6 +913,7 @@
       : '';
 
     const actionHtml = `
+      <button type="button" id="stampShareBtn" class="btn-share-gold" data-action="share-stamp-card">🖼 この刻印をシェア</button>
       <button class="btn-primary-full" data-action="stamp-go-cards">感性カード一覧を見る</button>
       <button class="btn-ghost-full" data-action="close-stamp-modal">閉じる</button>
     `;
@@ -857,7 +944,7 @@
           <div class="stamp-omen-dot"></div>
           <div class="stamp-shockwave"></div>
           ${buildStampSparksHtml()}
-          <div class="stamp-mark-wrap">
+          <div class="stamp-mark-wrap" data-action="replay-stamp-sound" title="タップで押印音を再生">
             ${buildStampSealSvg(tex.slot)}
           </div>
         </div>
@@ -886,12 +973,94 @@
       state.stampImpactTimer = null;
       window.YugenSound.playStampSound();
       vibrateSafe([45, 22, 20]);
+      // 着弾直後にバックグラウンドでシェアPNGを事前生成（押下時の即時Web Share用）
+      if (SHARE && typeof SHARE.generateCardPngBlob === 'function' && state.activeStampCard === card) {
+        SHARE.generateCardPngBlob(card, state.activeStampShareOpts).then((blob) => {
+          if (state.activeStampCard === card) {
+            state.cachedShareBlob = blob;
+          }
+        }).catch(() => {});
+      }
     }, 1040);
+  }
+
+  function openZeroTapFeedbackModal(track) {
+    const modal = document.getElementById('stampModal');
+    const body = document.getElementById('stampModalBody');
+    if (!modal || !body || !track) return;
+
+    clearStampTimers();
+    state.stampPendingTrackId = track.id || null;
+    state.zeroTapTrack = track;
+    state.activeStampCard = null;
+    state.activeStampShareOpts = null;
+    state.cachedShareBlob = null;
+
+    const artistName = track.artistName || track.artist || 'Unknown Artist';
+    const rawTags = (Array.isArray(track.tags) && track.tags.length > 0)
+      ? track.tags
+      : String(track.genre || 'Music').split('/').map((s) => s.trim()).filter(Boolean);
+    const tagsHtml = rawTags.map((tg) => `<span class="zero-tap-tag"># ${esc(tg)}</span>`).join('');
+    const originKey = (track.origin === 'famous' || track.origin === 'creator') ? track.origin : 'global';
+    const originLabel = track.originLabel || (originKey === 'famous' ? '名曲' : (originKey === 'creator' ? 'インディーズ投稿' : '世界の良曲'));
+    const noteText = String(track.note || '').trim();
+
+    body.innerHTML = `
+      <div class="zero-tap-card">
+        <div class="zero-tap-head">
+          <span class="zero-tap-slot">${esc(track.icon || '♪')} ${esc(track.slot || '本日の1曲')}</span>
+          <span class="origin-badge origin-${originKey}">${esc(originLabel)}</span>
+        </div>
+        <h3 class="zero-tap-title">${esc(track.title)}</h3>
+        <div class="zero-tap-artist">${esc(artistName)}</div>
+        <div class="zero-tap-tags">${tagsHtml}</div>
+        ${noteText ? `<p class="zero-tap-note">${esc(noteText)}</p>` : ''}
+        <p class="zero-tap-guide">今回は刻みなしでした。次回の選曲への反映方法を選べます</p>
+      </div>
+      <div class="overlay-actions">
+        <button type="button" class="btn-zero-like" data-action="zero-tap-like">♡ 実は好きだった（静かに聴いた）</button>
+        <button type="button" class="btn-zero-dislike" data-action="zero-tap-dislike">✕ 次からは出さない（好みに合わない）</button>
+        <button type="button" class="btn-ghost-full" data-action="close-stamp-modal">判断をスキップして閉じる</button>
+      </div>
+    `;
+
+    modal.classList.add('open');
+    modal.setAttribute('aria-hidden', 'false');
+    replaceOverlayHistory('stamp');
+  }
+
+  async function handleShareCardFlow(card, shareOpts, cachedBlob, btnEl) {
+    if (!SHARE || typeof SHARE.shareCardImage !== 'function' || !card || state.shareBusy) return;
+    state.shareBusy = true;
+    const origText = btnEl ? btnEl.textContent : '';
+    if (btnEl) {
+      btnEl.disabled = true;
+      btnEl.textContent = '画像を準備中…';
+    }
+    try {
+      const res = await SHARE.shareCardImage(card, Object.assign({}, shareOpts, { cachedBlob }));
+      if (res && res.method === 'download' && !res.aborted) {
+        showToast(res.copied ? '画像を保存して紹介文をコピーしました' : '感性カード画像を保存しました');
+      }
+    } catch (err) {
+      console.error('[Share] Card image share failed:', err);
+      showToast('シェア画像の生成に失敗しました');
+    } finally {
+      state.shareBusy = false;
+      if (btnEl) {
+        btnEl.disabled = false;
+        btnEl.textContent = origText;
+      }
+    }
   }
 
   function closeStampModal(options) {
     const opts = options || {};
     clearStampTimers();
+    state.zeroTapTrack = null;
+    state.activeStampCard = null;
+    state.activeStampShareOpts = null;
+    state.cachedShareBlob = null;
 
     // 念のため背面プレイヤーが残っていれば確実に閉じる
     hidePlayerBehindStamp();
@@ -1050,7 +1219,10 @@
     bar.classList.remove('is-hidden');
     bar.innerHTML = `
       <span class="debug-rec-meta">配信日: ${esc(state.deliveryDateKey)} ｜ 候補 ${state.mergedPoolCount}曲（カタログ${catCount} / 投稿${creatorCount}）｜ #${state.rerollNonce}</span>
-      <button type="button" class="debug-rec-btn" data-action="debug-reroll">🎲 [検証] 3通を引き直す</button>
+      <div class="debug-rec-actions">
+        <button type="button" class="debug-rec-btn" data-action="replay-stamp-sound">🔊 押印音</button>
+        <button type="button" class="debug-rec-btn" data-action="debug-reroll">🎲 [検証] 3通を引き直す</button>
+      </div>
     `;
   }
 
@@ -1073,7 +1245,7 @@
       });
     }
 
-    const profile = REC.buildPreferenceProfile(state.savedCards, state.seedTags, pool);
+    const profile = REC.buildPreferenceProfile(state.savedCards, state.seedTags, pool, state.trackFeedback);
     const { excludeIds, excludeYtIds } = getExcludedTrackSets();
     const res = REC.pickDailyThree({
       pool,
@@ -2153,6 +2325,45 @@
     `;
   }
 
+  function renderFeedbackManageHtml() {
+    const list = state.trackFeedback || [];
+    const likedCount = list.filter((f) => f.sentiment === 'liked_quiet').length;
+    const dislikedCount = list.filter((f) => f.sentiment === 'dislike').length;
+
+    const itemsHtml = list.length === 0
+      ? '<p class="seed-tags-note" style="margin-top:0;">まだ0タップ振り返りの記録はありません。</p>'
+      : list.map((f) => {
+        const key = getTrackFeedbackKey(f);
+        const isLike = f.sentiment === 'liked_quiet';
+        return `
+          <div class="fb-manage-row">
+            <div class="fb-manage-meta">
+              <span class="fb-pill ${isLike ? 'is-like' : 'is-dislike'}">${isLike ? '♡ 静かな好き' : '✕ 選曲除外'}</span>
+              <span class="fb-manage-title">${esc(f.title)} / ${esc(f.artistName || f.artist)}</span>
+            </div>
+            <button type="button" class="fb-remove-btn" data-action="remove-track-feedback" data-key="${esc(key)}">解除</button>
+          </div>
+        `;
+      }).join('');
+
+    return `
+      <div class="seed-tags-box feedback-manage-box">
+        <div class="seed-tags-head">
+          <div>
+            <span class="seed-tags-title">🎛 選曲フィードバック</span>
+            <span class="seed-tags-sub">静かな好き：${likedCount}曲 ／ 選曲除外：${dislikedCount}曲</span>
+          </div>
+          <button type="button" class="codex-toggle-btn" data-action="toggle-feedback-list" aria-expanded="${state.feedbackListOpen ? 'true' : 'false'}">
+            ${state.feedbackListOpen ? '閉じる ▴' : '一覧 ▾'}
+          </button>
+        </div>
+        <div class="seed-tags-body ${state.feedbackListOpen ? '' : 'is-collapsed'}">
+          <div class="fb-manage-list">${itemsHtml}</div>
+        </div>
+      </div>
+    `;
+  }
+
   function renderEarDiagnosisHtml(realCards) {
     const diag = computeEarDiagnosis(realCards);
     const rank = getMasteryRank(diag.count);
@@ -2160,6 +2371,7 @@
     const accuracyHtml = buildEarAccuracyHtml(diag.count);
     const stabilityHtml = renderPeakStabilityHtml(realCards);
     const seedTagsHtml = renderSeedTagsHtml();
+    const feedbackHtml = renderFeedbackManageHtml();
     const codexHtml = renderDiscoveryCodexHtml(realCards);
 
     if (diag.count === 0) {
@@ -2173,6 +2385,7 @@
         ${accuracyHtml}
         ${stabilityHtml}
         ${seedTagsHtml}
+        ${feedbackHtml}
         ${codexHtml}
       `;
     }
@@ -2221,6 +2434,7 @@
       ${tagsHtml}
       ${stabilityHtml}
       ${seedTagsHtml}
+      ${feedbackHtml}
       ${codexHtml}
     `;
   }
@@ -2477,6 +2691,7 @@
           <div class="kansei-actions">
             <a class="btn-outline" href="${esc(ytUrl)}" target="_blank" rel="noopener">YouTubeで開く・保存</a>
             <button class="btn-outline" data-action="copy-url" data-url="${esc(ytUrl)}">URLコピー</button>
+            <button type="button" class="btn-outline btn-share-mini" data-action="share-saved-card" data-card-id="${esc(c.id)}">🖼 シェア</button>
           </div>
         </article>
       `;
@@ -3502,12 +3717,22 @@
     const tapsCopy = state.player.taps.slice(0, MAX_TAPS);
     const dur = Math.max(1, Math.min(7200, Math.round(state.player.duration || 60)));
 
-    // taps が0件またはプレビュー時は DB.saveKizamuLog() を一切呼ばず終了
-    if (!t || tapsCopy.length === 0 || t.isPreview) {
-      if (t && !t.isPreview && tapsCopy.length === 0) {
-        showToast('刻みが0回のため保存せずに終了しました');
-      }
+    // プレビュー再生または対象なし時は DB.saveKizamuLog() を呼ばずそのまま閉じる
+    if (!t || t.isPreview) {
       closePlayer();
+      return;
+    }
+
+    // taps が0件のとき：kizamu_logs へは一切送らず、封筒チラ見えなしで 0タップ2択モーダルを最前面表示
+    if (tapsCopy.length === 0) {
+      state.player.isFinishingCard = true;
+      state.player.saved = true;
+      openZeroTapFeedbackModal(t);
+      requestAnimationFrame(() => {
+        requestAnimationFrame(() => {
+          hidePlayerBehindStamp();
+        });
+      });
       return;
     }
 
@@ -3543,6 +3768,7 @@
 
     openStampModal(optimisticCard, {
       slot: t.slot || '',
+      note: t.note || '',
       initialStatusText: '保存中…',
       projectedCount: getRealSavedCards().length + 1
     });
@@ -4204,6 +4430,65 @@
     }
     if (action === 'swap-failed-track') {
       handleManualSwapFailedTrack();
+      return;
+    }
+    if (action === 'replay-stamp-sound') {
+      window.YugenSound.playStampSound();
+      vibrateSafe([45, 22, 20]);
+      return;
+    }
+    if (action === 'share-stamp-card') {
+      if (state.activeStampCard) {
+        handleShareCardFlow(state.activeStampCard, state.activeStampShareOpts, state.cachedShareBlob, target);
+      }
+      return;
+    }
+    if (action === 'share-saved-card') {
+      const cardId = target.dataset.cardId;
+      const card = (state.savedCards || []).find((c) => c && String(c.id) === String(cardId));
+      if (card) {
+        const tex = getCardTextureMeta(card);
+        const rank = getMasteryRank(getRealSavedCards().length);
+        const matchedCat = (state.catalogTracks || []).find((t) => t && t.youtubeId === card.youtubeId);
+        handleShareCardFlow(card, {
+          slot: tex.slot || 'メイン枠',
+          isMidnight: !!tex.isMidnight,
+          rank,
+          note: (matchedCat && matchedCat.note) || ''
+        }, null, target);
+      }
+      return;
+    }
+    if (action === 'zero-tap-like') {
+      if (state.zeroTapTrack) {
+        upsertTrackFeedback(state.zeroTapTrack, 'liked_quiet');
+        renderCardsInsights();
+      }
+      closeStampModal();
+      showToast('静かな「好き」として好みに反映しました');
+      return;
+    }
+    if (action === 'zero-tap-dislike') {
+      if (state.zeroTapTrack) {
+        upsertTrackFeedback(state.zeroTapTrack, 'dislike');
+        renderCardsInsights();
+      }
+      closeStampModal();
+      showToast('この曲は今後の選曲から外し、好みを少し調整しました');
+      return;
+    }
+    if (action === 'toggle-feedback-list') {
+      state.feedbackListOpen = !state.feedbackListOpen;
+      renderCardsInsights();
+      return;
+    }
+    if (action === 'remove-track-feedback') {
+      const key = target.dataset.key;
+      if (key) {
+        removeTrackFeedbackByKey(key);
+        renderCardsInsights();
+        showToast('フィードバックを解除しました');
+      }
       return;
     }
     if (action === 'logout') {

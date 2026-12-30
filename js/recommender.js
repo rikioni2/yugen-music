@@ -132,22 +132,28 @@
     return Array.from(out);
   }
 
-  /* ---- 1. 好みプロファイル構築 ---- */
-  function buildPreferenceProfile(cards, seedTags, catalogLookup) {
+  /* ---- 1. 好みプロファイル構築（保存済みカード＋好みの種＋0タップ2択フィードバック） ---- */
+  function buildPreferenceProfile(cards, seedTags, catalogLookup, feedbackList) {
     const realCards = Array.isArray(cards)
       ? cards.filter((c) => c && c.source !== 'sample')
       : [];
     const cleanSeeds = Array.isArray(seedTags)
       ? seedTags.map(canonicalizeTag).filter(Boolean).slice(0, 3)
       : [];
+    const feedbacks = Array.isArray(feedbackList) ? feedbackList : [];
 
     const tagWeights = {};
+    const dislikedTagPenalties = {};
     const recent14Ids = new Set();
     const recent14YtIds = new Set();
+    const dislikedIds = new Set();
+    const dislikedYtIds = new Set();
+    const dislikedArtists = new Set();
     const stampedArtists = {};
     const exploredRegions = new Set();
     const exploredEras = new Set();
     const nowMs = Date.now();
+    let likedQuietCount = 0;
 
     const ytMetaMap = {};
     if (Array.isArray(catalogLookup)) {
@@ -181,6 +187,41 @@
       }
     });
 
+    // 0タップ2択フィードバックの反映
+    feedbacks.forEach((fb) => {
+      if (!fb || typeof fb !== 'object') return;
+      const tags = extractTagsFromItem(fb);
+      const artistKey = String(fb.artist || fb.artistName || '').trim().toLowerCase();
+      const updatedMs = Number(fb.updatedAt) || 0;
+
+      if (fb.sentiment === 'liked_quiet') {
+        likedQuietCount += 1;
+        tags.forEach((tg) => {
+          tagWeights[tg] = (tagWeights[tg] || 0) + 2.2;
+        });
+        if (!updatedMs || (nowMs - updatedMs) <= FOURTEEN_DAYS_MS) {
+          if (fb.trackId) recent14Ids.add(String(fb.trackId));
+          if (fb.youtubeId) recent14YtIds.add(String(fb.youtubeId));
+        }
+        const matchedMeta = fb.youtubeId ? ytMetaMap[fb.youtubeId] : null;
+        if (matchedMeta) {
+          if (matchedMeta.region) exploredRegions.add(matchedMeta.region);
+          if (matchedMeta.era) exploredEras.add(matchedMeta.era);
+        }
+      } else if (fb.sentiment === 'dislike') {
+        if (fb.trackId) dislikedIds.add(String(fb.trackId));
+        if (fb.youtubeId) dislikedYtIds.add(String(fb.youtubeId));
+        // ジャンル丸ごと消滅させない程度の穏やかなマイナス重み
+        tags.forEach((tg) => {
+          dislikedTagPenalties[tg] = Math.min(2.6, (dislikedTagPenalties[tg] || 0) + 0.9);
+        });
+        // 同じアーティストは30日間（解除されるまで）減点
+        if (artistKey && (!updatedMs || (nowMs - updatedMs) <= 30 * 24 * 60 * 60 * 1000)) {
+          dislikedArtists.add(artistKey);
+        }
+      }
+    });
+
     // 好みの種タグ（任意・最大3つ）に分かりやすい重みを付与
     cleanSeeds.forEach((tg) => {
       tagWeights[tg] = (tagWeights[tg] || 0) + 3.2;
@@ -193,13 +234,18 @@
 
     return {
       cardCount: realCards.length,
+      likedQuietCount,
       seedTags: cleanSeeds,
-      hasPreferences: realCards.length > 0 || cleanSeeds.length > 0,
+      hasPreferences: realCards.length > 0 || cleanSeeds.length > 0 || likedQuietCount > 0,
       tagWeights,
+      dislikedTagPenalties,
       topTags,
       unexploredTags,
       recent14Ids,
       recent14YtIds,
+      dislikedIds,
+      dislikedYtIds,
+      dislikedArtists,
       stampedArtists,
       exploredRegions,
       exploredEras
@@ -330,13 +376,30 @@
   function computeCommonPenalties(track, profile, chosenTracks) {
     let penalty = 0;
     if (profile) {
+      if ((profile.dislikedIds && profile.dislikedIds.has(track.id))
+          || (profile.dislikedYtIds && profile.dislikedYtIds.has(track.youtubeId))) {
+        penalty += 120;
+      }
       if (profile.recent14Ids.has(track.id) || profile.recent14YtIds.has(track.youtubeId)) {
         penalty += 50;
       }
       const ak = getArtistKey(track);
+      if (ak && profile.dislikedArtists && profile.dislikedArtists.has(ak)) {
+        penalty += 12;
+      }
       const stampedCount = (ak && profile.stampedArtists[ak]) || 0;
       if (stampedCount > 0) {
         penalty += Math.min(10, 4.0 + stampedCount * 1.5);
+      }
+      // 穏やかなタグマイナス重み（ジャンル全滅を防ぐため1曲あたり最大 -2.8 でクランプ）
+      if (profile.dislikedTagPenalties && Array.isArray(track.tags)) {
+        let negTagSum = 0;
+        track.tags.forEach((tg) => {
+          negTagSum += (profile.dislikedTagPenalties[tg] || 0);
+        });
+        if (negTagSum > 0) {
+          penalty += Math.min(2.8, negTagSum);
+        }
       }
     }
 
@@ -478,6 +541,12 @@
 
     const excludedIds = new Set(opts.excludeIds ? Array.from(opts.excludeIds) : []);
     const excludedYtIds = new Set(opts.excludeYtIds ? Array.from(opts.excludeYtIds) : []);
+    if (profile && profile.dislikedIds) {
+      profile.dislikedIds.forEach((id) => excludedIds.add(id));
+    }
+    if (profile && profile.dislikedYtIds) {
+      profile.dislikedYtIds.forEach((yt) => excludedYtIds.add(yt));
+    }
 
     const available = pool.filter((t) => {
       if (!t || !t.youtubeId) return false;
