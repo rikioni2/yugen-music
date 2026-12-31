@@ -2,7 +2,7 @@
   const DB = window.YugenDB;
   const REC = window.YugenRecommender;
   const SHARE = window.YugenShare;
-  const APP_VERSION = 'v31';
+  const APP_VERSION = 'v32';
   const MAX_BOOST = (DB && DB.MAX_BOOST) || 20;
   const MAX_TAGS = (DB && DB.MAX_TAGS) || 3;
   const MAX_TAPS = 1000; // firestore.rules の taps.size() <= 1000 制約と完全一致
@@ -218,12 +218,71 @@
     return `約${rounded.toLocaleString('ja-JP')}`;
   }
 
-  function buildRevealBadgeHtml(item, isCardRow) {
-    const meta = getTrackRevealMeta(item);
+  function buildFacetedCrystalSvg(size, gradPrefix) {
+    const sz = size || 44;
+    const gid = String(gradPrefix || 'gem') + '-' + Math.floor(Math.random() * 100000);
+    return `
+      <svg viewBox="0 0 48 48" width="${sz}" height="${sz}" aria-hidden="true">
+        <defs>
+          <linearGradient id="${gid}-body" x1="12%" y1="4%" x2="88%" y2="96%">
+            <stop offset="0%" stop-color="#FFFFFF" />
+            <stop offset="28%" stop-color="#6EE7B7" />
+            <stop offset="66%" stop-color="#38BDF8" />
+            <stop offset="100%" stop-color="#FDE047" />
+          </linearGradient>
+          <linearGradient id="${gid}-core" x1="25%" y1="0%" x2="75%" y2="100%">
+            <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.92" />
+            <stop offset="55%" stop-color="#A7F3D0" stop-opacity="0.58" />
+            <stop offset="100%" stop-color="#FEF08A" stop-opacity="0.82" />
+          </linearGradient>
+        </defs>
+        <!-- 外郭多面体 -->
+        <polygon points="24,2 42,16 36,34 24,46 12,34 6,16" fill="url(#${gid}-body)" stroke="#ECFDF5" stroke-width="1.5" stroke-linejoin="round" />
+        <!-- 左上ハイライトファセット -->
+        <polygon points="24,2 16,16 6,16" fill="rgba(255,255,255,0.68)" />
+        <!-- 中央ダイヤファセット -->
+        <polygon points="24,2 32,16 24,46 16,16" fill="url(#${gid}-core)" />
+        <!-- 下部立体シャドウファセット -->
+        <polygon points="32,16 42,16 36,34 24,46" fill="rgba(6,78,59,0.28)" />
+        <polygon points="6,16 16,16 24,46 12,34" fill="rgba(14,116,144,0.22)" />
+        <!-- 中心水平稜線＆キラッ点 -->
+        <polyline points="6,16 16,16 32,16 42,16" fill="none" stroke="rgba(255,255,255,0.72)" stroke-width="1" />
+        <circle cx="20" cy="11" r="2.2" fill="#FFFFFF" />
+      </svg>
+    `;
+  }
+
+  function buildRevealBadgeHtml(item, variant) {
+    const meta = (item && item._overrideRevealMeta) || getTrackRevealMeta(item);
     if (!meta || !meta.tier) return '';
+    const isStampHero = variant === 'stamp';
+    const isCardRow = variant === true || variant === 'card';
     const rowCls = isCardRow ? ' card-reveal-row' : '';
     const viewsTxt = meta.viewCount != null ? formatApproxCount(meta.viewCount) : '';
     const subsTxt = meta.subscriberCount != null ? formatApproxCount(meta.subscriberCount) : '';
+
+    // #stampModal 内の minor 曲：2ビート演出つきの主役級「RARE FIND｜原石発掘」特別プレート
+    if (meta.tier === 'minor' && isStampHero) {
+      const statChips = [];
+      if (viewsTxt) statChips.push(`<span class="rare-find-stat"><small>再生</small>${esc(viewsTxt)}回</span>`);
+      if (subsTxt) statChips.push(`<span class="rare-find-stat"><small>登録者</small>${esc(subsTxt)}人</span>`);
+      if (statChips.length === 0) {
+        statChips.push(`<span class="rare-find-stat"><small>発見</small>${meta.origin === 'creator' ? 'インディーズ投稿の原石' : 'まだ広く知られていない原石'}</span>`);
+      }
+      return `
+        <div id="stampRarePlate" class="rare-find-plate is-awaiting-reveal" role="region" aria-label="原石発掘の種明かし">
+          <div class="rare-find-shimmer" aria-hidden="true"></div>
+          <div class="rare-find-head">
+            <div class="rare-find-ico" aria-hidden="true">${buildFacetedCrystalSvg(28, 'plate')}</div>
+            <div class="rare-find-head-text">
+              <span class="rare-find-label">◆ RARE FIND｜原石発掘</span>
+              <p class="rare-find-title">世間に見つかる前に、あなたの耳が見つけました。</p>
+            </div>
+          </div>
+          <div class="rare-find-metrics">${statChips.join('')}</div>
+        </div>
+      `;
+    }
 
     if (meta.tier === 'minor') {
       let detail = 'まだ広く知られていない原石トラックでした';
@@ -499,6 +558,7 @@
     letterTrack: null,
     stampCueTimer: null,
     stampImpactTimer: null,
+    stampRevealTimer: null,
     stampPendingTrackId: null,
     ignoreNextPopState: false,
     ignorePopStateTimer: null,
@@ -573,6 +633,7 @@
       isFinishingCard: false,
       gemDropped: false,
       gemDropCleanupTimer: null,
+      gemDropRemoveTimer: null,
       timer: null,
       taps: [],
       undoStack: [],
@@ -1331,6 +1392,10 @@
       clearTimeout(state.stampImpactTimer);
       state.stampImpactTimer = null;
     }
+    if (state.stampRevealTimer) {
+      clearTimeout(state.stampRevealTimer);
+      state.stampRevealTimer = null;
+    }
   }
 
   function openStampModal(card, options) {
@@ -1343,7 +1408,7 @@
     if (window.YugenSound && typeof window.YugenSound.resumeCtx === 'function') {
       window.YugenSound.resumeCtx();
     }
-    state.stampPendingTrackId = card.trackId || null;
+    state.stampPendingTrackId = opts.previewOnly ? null : (card.trackId || null);
     state.zeroTapTrack = null;
     state.activeStampCard = card;
     state.cachedShareBlob = null;
@@ -1365,15 +1430,19 @@
       peakLabel: `★ ${fmtTime(card.peakSec)} 最高潮`
     });
 
-    const isGuest = !state.user && DB && DB.isAvailable();
+    const isPreviewOnly = !!opts.previewOnly;
+    const isGuest = !isPreviewOnly && !state.user && DB && DB.isAvailable();
     const initialStatusText = opts.initialStatusText || '保存中…';
 
     const projectedCount = typeof opts.projectedCount === 'number'
       ? opts.projectedCount
       : (getRealSavedCards().length + 1);
     const masteryRank = getMasteryRank(projectedCount);
-    const revealMeta = getTrackRevealMeta(opts.track || card);
-    const revealBadgeHtml = buildRevealBadgeHtml(opts.track || card, false);
+    const revealSource = opts.revealMetaOverride
+      ? Object.assign({}, opts.track || card, { _overrideRevealMeta: opts.revealMetaOverride })
+      : (opts.track || card);
+    const revealMeta = opts.revealMetaOverride || getTrackRevealMeta(opts.track || card);
+    const revealBadgeHtml = buildRevealBadgeHtml(revealSource, 'stamp');
     state.activeStampShareOpts = {
       slot: tex.slot || 'メイン枠',
       isMidnight: !!tex.isMidnight,
@@ -1477,6 +1546,52 @@
         }).catch(() => {});
       }
     }, 1040);
+
+    // 2ビート演出：スタンプ着弾（1040ms）の約360ms後（1400ms）に「RARE FIND｜原石発掘」プレートが浮上＋光沢スイープ
+    state.stampRevealTimer = setTimeout(() => {
+      state.stampRevealTimer = null;
+      const plate = document.getElementById('stampRarePlate');
+      if (plate) {
+        plate.classList.remove('is-awaiting-reveal');
+        plate.classList.add('is-revealed');
+      }
+    }, 1400);
+  }
+
+  function openDebugRarePlatePreview() {
+    if (!isDebugMode) return;
+    const sampleBins = new Array(DENSITY_BINS).fill(0).map((_, i) => {
+      const p1 = Math.exp(-Math.pow((i - 18) / 5, 2)) * 3.2;
+      const p2 = Math.exp(-Math.pow((i - 41) / 4.2, 2)) * 6.4;
+      const p3 = Math.exp(-Math.pow((i - 52) / 5.5, 2)) * 4.1;
+      return Number((0.4 + p1 + p2 + p3).toFixed(2));
+    });
+    const sampleCard = {
+      id: 'debug-rare-preview',
+      trackId: 'debug-rare-preview',
+      youtubeId: 'debugSample1',
+      title: 'Midnight Glass Static (Preview)',
+      artist: 'Sample Indie Artist',
+      genre: 'Electronic / 深夜',
+      duration: 214,
+      totalTaps: 42,
+      peakSec: 146,
+      bins: sampleBins,
+      date: '検証プレビュー',
+      source: 'sample'
+    };
+    openStampModal(sampleCard, {
+      slot: 'スパイス枠',
+      note: '検証用の原石発掘サンプル表示です（保存データは変更されません）。',
+      initialStatusText: '🧪 検証プレビュー（保存・履歴への書き込みなし）',
+      previewOnly: true,
+      revealMetaOverride: {
+        tier: 'minor',
+        origin: 'global',
+        viewCount: 8400,
+        subscriberCount: 2100
+      }
+    });
   }
 
   function openZeroTapFeedbackModal(track) {
@@ -1733,6 +1848,7 @@
       <span class="debug-rec-meta">配信日: ${esc(state.deliveryDateKey)} ｜ ${esc(apiLabel)}${esc(phaseInfo)} ｜ 候補 ${state.mergedPoolCount}曲（カタログ${catCount}/投稿${creatorCount}）${esc(dislikeInfo)} ｜ #${state.rerollNonce}</span>
       <div class="debug-rec-actions">
         <button type="button" class="debug-rec-btn" data-action="debug-reset-mailbox">📮 ポストに戻す</button>
+        <button type="button" class="debug-rec-btn" data-action="debug-test-rare-plate">✨ 原石プレート確認</button>
         <button type="button" class="debug-rec-btn" data-action="replay-stamp-sound">🔊 押印音</button>
         <button type="button" class="debug-rec-btn" data-action="debug-reroll">🎲 [検証] 3通を引き直す</button>
       </div>
@@ -4615,6 +4731,10 @@
       clearTimeout(state.player.gemDropCleanupTimer);
       state.player.gemDropCleanupTimer = null;
     }
+    if (state.player.gemDropRemoveTimer) {
+      clearTimeout(state.player.gemDropRemoveTimer);
+      state.player.gemDropRemoveTimer = null;
+    }
     const existing = document.getElementById('minorGemDropLayer');
     if (existing && existing.parentNode) {
       existing.parentNode.removeChild(existing);
@@ -4622,39 +4742,60 @@
   }
 
   function triggerMinorGemDrop() {
-    // YouTube iframe を絶対に覆わないよう、全モード共通で独立した #kizamuZone 右端へ落下させる
+    // YouTube iframe・Undoボタン（右下）に一切干渉せず、#kizamuZone 中央落下→波紋＆星屑→左上隅へ静かに収める
     const hostEl = document.getElementById('kizamuZone');
     if (!hostEl) return;
     clearMinorGemDrop();
 
-    const dropDist = Math.max(72, Math.min(220, Math.round(hostEl.clientHeight - 40)));
+    const zoneW = Math.max(220, hostEl.clientWidth || 320);
+    const zoneH = Math.max(112, hostEl.clientHeight || 160);
+    const landY = Math.max(52, Math.min(130, Math.round(zoneH * 0.48)));
+    // 左上隅（left: ~14px）への相対X移動量（中央50%基準）
+    const dockDx = -Math.max(76, Math.round(zoneW / 2 - 28));
+
+    const sparkles = [
+      { sx: '-44px', sy: '-24px', sd: '1.14s' },
+      { sx: '44px',  sy: '-26px', sd: '1.15s' },
+      { sx: '-52px', sy: '14px',  sd: '1.17s' },
+      { sx: '52px',  sy: '16px',  sd: '1.18s' },
+      { sx: '-20px', sy: '-42px', sd: '1.16s' },
+      { sx: '22px',  sy: '34px',  sd: '1.20s' }
+    ];
+    const sparklesHtml = sparkles
+      .map((s) => `<span class="minor-gem-sparkle" style="--sx:${s.sx};--sy:${s.sy};--sd:${s.sd};"></span>`)
+      .join('');
+
     const layer = document.createElement('div');
     layer.id = 'minorGemDropLayer';
     layer.className = 'minor-gem-drop-layer';
     layer.setAttribute('aria-hidden', 'true');
-    layer.style.setProperty('--gem-drop-dist', dropDist + 'px');
+    layer.style.setProperty('--gem-land-y', landY + 'px');
+    layer.style.setProperty('--gem-dock-dx', dockDx + 'px');
     layer.innerHTML = `
-      <div class="minor-gem-crystal">
-        <svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true">
-          <defs>
-            <linearGradient id="gemFacetGrad" x1="0%" y1="0%" x2="100%" y2="100%">
-              <stop offset="0%" stop-color="#FFFFFF" />
-              <stop offset="45%" stop-color="#7DD3FC" />
-              <stop offset="100%" stop-color="#FDE047" />
-            </linearGradient>
-          </defs>
-          <polygon points="12,1 21,9 12,23 3,9" fill="url(#gemFacetGrad)" stroke="#E0F2FE" stroke-width="1.2" />
-          <polygon points="12,1 16,9 12,23 8,9" fill="rgba(255,255,255,0.42)" />
-        </svg>
+      <div class="minor-gem-burst-anchor">
+        <div class="minor-gem-glow"></div>
+        <div class="minor-gem-ring"></div>
+        ${sparklesHtml}
       </div>
-      <div class="minor-gem-spark"></div>
+      <div class="minor-gem-actor">
+        <div class="minor-gem-trail"></div>
+        <div class="minor-gem-crystal">${buildFacetedCrystalSvg(44, 'drop')}</div>
+      </div>
     `;
     hostEl.appendChild(layer);
 
+    // 4.6秒後に左上隅で静かに待機させ、さらに数秒後（再生終了前でも邪魔にならないタイミング）に静かに解放
     state.player.gemDropCleanupTimer = setTimeout(() => {
       state.player.gemDropCleanupTimer = null;
-      if (layer.parentNode) layer.parentNode.removeChild(layer);
-    }, 6800);
+      if (layer.parentNode) {
+        layer.style.transition = 'opacity 0.6s ease';
+        layer.style.opacity = '0';
+        state.player.gemDropRemoveTimer = setTimeout(() => {
+          state.player.gemDropRemoveTimer = null;
+          if (layer.parentNode) layer.parentNode.removeChild(layer);
+        }, 620);
+      }
+    }, 9500);
   }
 
   function ensurePlayerDebugControls() {
@@ -4669,7 +4810,10 @@
     const row = document.createElement('div');
     row.id = 'playerDebugRow';
     row.className = 'player-debug-row';
-    row.innerHTML = '<button type="button" class="player-debug-btn" data-action="debug-test-gem-drop">💎 [検証] 原石演出をテスト再生</button>';
+    row.innerHTML = `
+      <button type="button" class="player-debug-btn" data-action="debug-test-gem-drop">💎 [検証] 原石演出をテスト再生</button>
+      <button type="button" class="player-debug-btn" data-action="debug-test-rare-plate">✨ [検証] 原石プレート確認</button>
+    `;
     peaksRow.parentNode.insertBefore(row, peaksRow.nextSibling);
   }
 
@@ -5859,6 +6003,11 @@
       if (!isDebugMode) return;
       // 本番の 2:00 原石落下演出をそのままテスト再生（state.player.gemDropped / localStorage / Firestore は一切汚さない）
       triggerMinorGemDrop();
+      return;
+    }
+    if (action === 'debug-test-rare-plate') {
+      if (!isDebugMode) return;
+      openDebugRarePlatePreview();
       return;
     }
     if (action === 'debug-reset-mailbox') {

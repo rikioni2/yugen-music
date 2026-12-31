@@ -109,12 +109,39 @@ function hashSeed(str) {
   return h >>> 0;
 }
 
-function getDefaultBucket() {
-  const shifted = new Date(Date.now() - 12 * 3600 * 1000);
+// フロント（js/recommender.js）と完全一致する 21:00 JST 境界の配信日キー（YYYY-MM-DD）
+function getDeliveryDateKey(nowMs) {
+  const ms = typeof nowMs === 'number' ? nowMs : Date.now();
+  const shifted = new Date(ms - 12 * 3600 * 1000);
   const y = shifted.getUTCFullYear();
   const m = String(shifted.getUTCMonth() + 1).padStart(2, '0');
   const d = String(shifted.getUTCDate()).padStart(2, '0');
-  return `${y}-${m}-${d}-0`;
+  return `${y}-${m}-${d}`;
+}
+
+function getDefaultBucket(nowMs) {
+  return `${getDeliveryDateKey(nowMs)}-0`;
+}
+
+// 許可バケット：当日 -0 と切替直後のズレ吸収用・直近前日 -0 の最大2件のみ
+function getAllowedBuckets(nowMs) {
+  const ms = typeof nowMs === 'number' ? nowMs : Date.now();
+  return [
+    `${getDeliveryDateKey(ms)}-0`,
+    `${getDeliveryDateKey(ms - 86400000)}-0`
+  ];
+}
+
+function validateBucketParam(rawBucket, nowMs) {
+  const allowed = getAllowedBuckets(nowMs);
+  if (rawBucket == null || String(rawBucket).trim() === '') {
+    return { valid: true, bucket: allowed[0], allowed };
+  }
+  const normalized = String(rawBucket).trim();
+  if (allowed.includes(normalized)) {
+    return { valid: true, bucket: normalized, allowed };
+  }
+  return { valid: false, bucket: null, allowed };
 }
 
 function parseIsoDurationSec(iso) {
@@ -392,8 +419,18 @@ async function handler(req, res) {
     return;
   }
 
-  const rawBucket = (req.query && req.query.bucket) ? String(req.query.bucket) : '';
-  const bucket = /^[A-Za-z0-9_-]{4,32}$/.test(rawBucket) ? rawBucket : getDefaultBucket();
+  const rawBucket = (req.query && req.query.bucket != null) ? String(req.query.bucket) : '';
+  const bucketCheck = validateBucketParam(rawBucket);
+  if (!bucketCheck.valid) {
+    res.setHeader('Cache-Control', 'public, max-age=60, s-maxage=300');
+    res.status(400).json({
+      tracks: [],
+      source: 'fallback',
+      reason: 'invalid_bucket'
+    });
+    return;
+  }
+  const bucket = bucketCheck.bucket;
   const apiKey = process.env.YOUTUBE_API_KEY;
 
   if (!apiKey) {
@@ -628,6 +665,10 @@ async function handler(req, res) {
 }
 
 handler._internals = {
+  getDeliveryDateKey,
+  getDefaultBucket,
+  getAllowedBuckets,
+  validateBucketParam,
   isNoisyTrack,
   resolveArtistFromTitleAndChannel,
   inferTags,
