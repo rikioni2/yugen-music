@@ -75,7 +75,7 @@ window.YugenPixelScene = (function () {
     }
   };
 
-  const ROBOT_IDLE_SPEED = 0.14; // 待機中は従来の約1/3（0.45 → 0.14）でゆったり夜間巡回
+  const ROBOT_IDLE_SPEED = 0.032; // ノータップ待機時はノロノロ漂う超低速（旧0.14の約1/4.4）
 
   const cyberActors = {
     cars: [
@@ -93,6 +93,7 @@ window.YugenPixelScene = (function () {
       dir: 1,
       boostTimer: 0,
       targetSpeed: ROBOT_IDLE_SPEED,
+      idlePauseTimer: 0,
       trail: []
     },
     sparks: Array.from({ length: 12 }, (_, i) => ({
@@ -1240,7 +1241,7 @@ window.YugenPixelScene = (function () {
       );
     });
 
-    // 2) 手前レイヤー：普段はゆったり巡回 → タップでメリハリ加速する浮遊ロボット＋ネオン光跡
+    // 2) 手前レイヤー：ノータップ時はノロノロ漂う（時折1〜2秒静かにホバー停止）→ タップで一気に6〜8倍+加速
     const bot = cyberActors.robot;
     const botMinX = 8;
     const botMaxX = W - 20;
@@ -1249,27 +1250,40 @@ window.YugenPixelScene = (function () {
     if (!reduced) {
       if (bot.boostTimer > 0) {
         bot.boostTimer -= 1;
+        bot.idlePauseTimer = 0;
       } else {
-        // 操作停止後、約1.5〜2秒かけて滑らかに待機速度（0.14）へ減速
-        bot.targetSpeed = ROBOT_IDLE_SPEED + (bot.targetSpeed - ROBOT_IDLE_SPEED) * 0.91;
-        if (bot.targetSpeed < ROBOT_IDLE_SPEED + 0.01) {
+        // 操作停止後、約1.8〜2.4秒かけて滑らかにノロノロ待機速度（0.032）へ減速
+        bot.targetSpeed = ROBOT_IDLE_SPEED + (bot.targetSpeed - ROBOT_IDLE_SPEED) * 0.925;
+        if (bot.targetSpeed < ROBOT_IDLE_SPEED + 0.008) {
           bot.targetSpeed = ROBOT_IDLE_SPEED;
         }
       }
 
-      // 端付近で滑らかに減速折り返し
+      // 端付近で折り返し
       if (bot.x >= botMaxX && bot.dir > 0) {
         bot.dir = -1;
       } else if (bot.x <= botMinX && bot.dir < 0) {
         bot.dir = 1;
       }
 
-      const desiredVx = bot.dir * bot.targetSpeed;
-      bot.vx += (desiredVx - bot.vx) * (isBoosted ? 0.28 : 0.16);
+      // 完全待機中はときどき1〜2秒ゆっくりホバー停止して静けさを演出
+      let effectiveSpeed = bot.targetSpeed;
+      if (!isBoosted && bot.targetSpeed <= ROBOT_IDLE_SPEED + 0.005) {
+        if (bot.idlePauseTimer > 0) {
+          bot.idlePauseTimer -= 1;
+          effectiveSpeed = 0;
+        } else if ((t % 90) === 45) {
+          bot.idlePauseTimer = 26; // 約1.4秒の静かなホバー停止
+          effectiveSpeed = 0;
+        }
+      }
+
+      const desiredVx = bot.dir * effectiveSpeed;
+      bot.vx += (desiredVx - bot.vx) * (isBoosted ? 0.34 : 0.14);
       bot.x = Math.max(botMinX, Math.min(botMaxX, bot.x + bot.vx));
 
-      // 待機中はトレイル無し、加速中のみネオン光跡（最大4粒）を記録
-      if (isBoosted || Math.abs(bot.vx) > 0.45) {
+      // 待機中はトレイル完全無し、加速中のみネオン光跡（2〜4粒）を記録
+      if (isBoosted || Math.abs(bot.vx) > 0.30) {
         bot.trail.unshift({ x: bot.x, dir: bot.dir });
         if (bot.trail.length > 4) bot.trail.pop();
       } else if (bot.trail.length > 0) {
@@ -1278,8 +1292,8 @@ window.YugenPixelScene = (function () {
     }
 
     const bx = Math.floor(bot.x);
-    const isFast = !reduced && (isBoosted || Math.abs(bot.vx) > 0.45);
-    const hover = reduced ? 0 : Math.round(Math.sin(t * (isFast ? 0.42 : 0.12)) * (isFast ? 2.1 : 1.1));
+    const isFast = !reduced && (isBoosted || Math.abs(bot.vx) > 0.30);
+    const hover = reduced ? 0 : Math.round(Math.sin(t * (isFast ? 0.44 : 0.09)) * (isFast ? 2.1 : 0.85));
     const botY = groundY - 12 - hover;
 
     // 加速中のみ進行方向と逆側にネオンシアンの短いライトトレイル＆噴射光粒（2〜4粒）
@@ -1461,6 +1475,7 @@ window.YugenPixelScene = (function () {
     holdGlow = 0;
     resetCuteCatIdle();
     cyberActors.robot.boostTimer = 0;
+    cyberActors.robot.idlePauseTimer = 0;
     cyberActors.robot.targetSpeed = ROBOT_IDLE_SPEED;
     cyberActors.robot.vx = cyberActors.robot.dir * ROBOT_IDLE_SPEED;
     cyberActors.robot.trail = [];
@@ -1573,14 +1588,21 @@ window.YugenPixelScene = (function () {
         }
       }
 
-      // 近未来的（futuristic）：普段0.14からタップで一気に推進（tap:1.85 / hold:2.45 / burst:3.20）
+      // 近未来的（futuristic）：ノロノロ待機(0.032)からタップ瞬間にギュンと急加速（tap:1.95 / hold:2.65 / burst:3.55）
       if (currentTheme === 'futuristic') {
         const bot = cyberActors.robot;
-        const dur = type === 'burst' ? 34 : (type === 'hold' ? 22 : 24);
+        const dur = type === 'burst' ? 34 : (type === 'hold' ? 22 : 22);
+        const nextSpeed = type === 'burst' ? 3.55 : (type === 'hold' ? 2.65 : 1.95);
+        bot.idlePauseTimer = 0;
         bot.boostTimer = Math.max(bot.boostTimer, dur);
-        bot.targetSpeed = Math.max(bot.targetSpeed, type === 'burst' ? 3.20 : (type === 'hold' ? 2.45 : 1.85));
+        bot.targetSpeed = Math.max(bot.targetSpeed, nextSpeed);
         if (type === 'burst') {
           bot.dir *= -1;
+        }
+        // タップ直後の初速キックで加速の対比をハッキリ見せる
+        const kick = type === 'burst' ? 2.6 : (type === 'hold' ? 1.85 : 1.40);
+        if (Math.abs(bot.vx) < kick) {
+          bot.vx = bot.dir * kick;
         }
       }
     } else {

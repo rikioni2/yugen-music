@@ -25,35 +25,39 @@ const PROD_BEAT_TRIGGER_RE = /\b(?:prod\.|produced\s+by)\b/i;
 const STANDALONE_BEAT_WORD_RE = /\bbeats?\b/i;
 // タイトルが「genre x genre ... beat」形式で終わる販売ビート羅列パターン
 const X_CHAIN_BEAT_TITLE_RE = /\bx\b[^|()\[\]]*\bbeats?\b(?:\s*[\(\[][^\)\]]*[\)\]])*\s*$/i;
+// 「shoegaze x ROCK x alternative x emo x sad」のような beat 非付属のジャンル羅列スパム判定
+const X_SEP_RE = /\s+[x×]\s+/gi;
+const GENRE_SPAM_WORD_RE = /\b(?:shoegaze|rock|alternative|alt|emo|sad|indie|pop|metal|punk|grunge|dream\s*pop|post[-\s]?rock|post[-\s]?punk|lo[-\s]?fi|ambient|synthwave|darkwave|electronic|hip[-\s]?hop|rap|trap|r&b|rnb|chill|jazz|folk|acoustic|glitch|idm|house|techno|type|instrumental)\b/gi;
 
 // 左側がアーティスト名ではないタイトル断片のガード
 const INVALID_ARTIST_LEFT_RE = /^(?:\[|\(|\d+[\.\)]|\b(?:official|music\s*video|lyric\s*video|official\s*audio|audio|mv|pv|live|full|hd|4k|session|episode|vol\.?|part|mix|playlist|track|new|release|single|album|ep|teaser|trailer)\b)/i;
 
-// キュレーション・アーカイブ・再アップ・BGM紹介系チャンネルの判定
-const CURATOR_CHANNEL_RE = /\b(?:archive|reupload|tapes?|instrumental|compilation|daily|radio|music|synth|records?|playlist|sounds?|vibes?|beats?|hub|promo|station|club|network|collective|curated|vault|sessions?|media|channel|tv)\b|(?:postrock\.instrumental|retrosynth)/i;
+// 明確な再アップ・まとめ系チャンネルのみを限定判定（一般語 "music" / "records" 等は除外し正規インディーズを保護）
+const CURATOR_CHANNEL_RE = /\b(?:reupload|archive|compilation|playlist|mix|tapes?|daily|radio|fm|curated|vault|beats?)\b|(?:postrock\.instrumental|retrosynth)/i;
+const OFFICIAL_TITLE_RE = /(?:\bofficial\s*(?:music\s*)?video\b|\bofficial\s*audio\b|\bofficial\s*mv\b|\bofficial\s*lyric\s*video\b|公式\s*mv)/i;
 
-// ジャンル・言語圏・尺バランスを広く巡回する日次検索レシピ（英語クエリは軽量な除外語を付与）
+// ジャンル・言語圏・尺バランスを広く巡回する日次検索レシピ（tierHintで mainstream 1枠 + indie 2枠を毎バッチ確保）
 const QUERY_RECIPES = [
   // インディーズ・原石寄り（短〜中尺）
-  { q: 'インディーズ バンド MV 公式 -カラオケ', lang: 'ja', dur: 'short', genres: ['Rock', 'J-Pop'], moods: ['疾走感', '切ない'] },
-  { q: 'indie electronic bedroom pop official audio -"type beat" -karaoke', lang: 'en', dur: 'short', genres: ['Electronic', 'Lo-Fi'], moods: ['深夜', '中毒性'] },
-  { q: '邦ロック 新人 バンド Music Video -カラオケ', lang: 'ja', dur: 'medium', genres: ['Rock', 'J-Pop'], moods: ['切ない', '疾走感'] },
-  { q: 'lo-fi chillhop beat tape official -"type beat" -karaoke', lang: 'en', dur: 'short', genres: ['Lo-Fi', 'Electronic'], moods: ['深夜', '癒やし'] },
-  { q: 'ambient modular synth experimental official -"type beat" -karaoke', lang: 'en', dur: 'medium', genres: ['Ambient', 'Experimental'], moods: ['深夜', '壮大'] },
-  { q: 'アコースティック シンガーソングライター 公式 MV -カラオケ', lang: 'ja', dur: 'medium', genres: ['Acoustic', 'J-Pop'], moods: ['癒やし', '切ない'] },
-  { q: 'korean indie r&b dream pop official mv -"type beat" -karaoke', lang: 'ko', dur: 'short', genres: ['Lo-Fi', 'Electronic'], moods: ['深夜', '切ない'] },
-  { q: 'french electro synthpop indie official video -"type beat" -karaoke', lang: 'fr', dur: 'short', genres: ['Electronic', 'IDM'], moods: ['中毒性', '疾走感'] },
-  { q: 'idm breakbeat glitch electronic official -"type beat" -karaoke', lang: 'en', dur: 'medium', genres: ['IDM', 'Experimental'], moods: ['中毒性', '深夜'] },
-  { q: 'brazilian mpb indie acoustic official -"type beat" -karaoke', lang: 'pt', dur: 'short', genres: ['Acoustic', 'Lo-Fi'], moods: ['癒やし', '深夜'] },
-  { q: 'nordic post rock ambient official video -"type beat" -karaoke', lang: 'en', dur: 'medium', genres: ['Ambient', 'Rock'], moods: ['壮大', '切ない'] },
-  { q: 'エレクトロニカ 日本語 インディーズ MV -カラオケ', lang: 'ja', dur: 'short', genres: ['Electronic', 'Ambient'], moods: ['深夜', '癒やし'] },
-  // 世界の良曲・王道名曲バランス枠
-  { q: 'city pop japanese official music video -karaoke', lang: 'ja', dur: 'medium', genres: ['J-Pop', 'Electronic'], moods: ['深夜', '中毒性'] },
-  { q: 'alternative rock shoegaze official music video -"type beat" -karaoke', lang: 'en', dur: 'short', genres: ['Rock', 'Experimental'], moods: ['切ない', '壮大'] },
-  { q: 'acoustic folk indie singer official video -"type beat" -karaoke', lang: 'en', dur: 'short', genres: ['Acoustic', 'Ambient'], moods: ['癒やし', '切ない'] },
-  { q: 'synthwave electronic official music video -"type beat" -karaoke', lang: 'en', dur: 'short', genres: ['Electronic', 'IDM'], moods: ['疾走感', '深夜'] },
-  { q: 'experimental jazz electronic official audio -"type beat" -karaoke', lang: 'en', dur: 'medium', genres: ['Experimental', 'IDM'], moods: ['中毒性', '深夜'] },
-  { q: 'j-pop official music video -karaoke', lang: 'ja', dur: 'short', genres: ['J-Pop', 'Rock'], moods: ['疾走感', '切ない'] }
+  { q: 'インディーズ バンド MV 公式 -カラオケ', lang: 'ja', dur: 'short', tierHint: 'indie', genres: ['Rock', 'J-Pop'], moods: ['疾走感', '切ない'] },
+  { q: 'indie electronic bedroom pop official audio -"type beat" -karaoke', lang: 'en', dur: 'short', tierHint: 'indie', genres: ['Electronic', 'Lo-Fi'], moods: ['深夜', '中毒性'] },
+  { q: '邦ロック 新人 バンド Music Video -カラオケ', lang: 'ja', dur: 'medium', tierHint: 'indie', genres: ['Rock', 'J-Pop'], moods: ['切ない', '疾走感'] },
+  { q: 'lo-fi chillhop beat tape official -"type beat" -karaoke', lang: 'en', dur: 'short', tierHint: 'indie', genres: ['Lo-Fi', 'Electronic'], moods: ['深夜', '癒やし'] },
+  { q: 'ambient modular synth experimental official -"type beat" -karaoke', lang: 'en', dur: 'medium', tierHint: 'indie', genres: ['Ambient', 'Experimental'], moods: ['深夜', '壮大'] },
+  { q: 'アコースティック シンガーソングライター 公式 MV -カラオケ', lang: 'ja', dur: 'medium', tierHint: 'indie', genres: ['Acoustic', 'J-Pop'], moods: ['癒やし', '切ない'] },
+  { q: 'korean indie r&b dream pop official mv -"type beat" -karaoke', lang: 'ko', dur: 'short', tierHint: 'indie', genres: ['Lo-Fi', 'Electronic'], moods: ['深夜', '切ない'] },
+  { q: 'french electro synthpop indie official video -"type beat" -karaoke', lang: 'fr', dur: 'short', tierHint: 'indie', genres: ['Electronic', 'IDM'], moods: ['中毒性', '疾走感'] },
+  { q: 'idm breakbeat glitch electronic official -"type beat" -karaoke', lang: 'en', dur: 'medium', tierHint: 'indie', genres: ['IDM', 'Experimental'], moods: ['中毒性', '深夜'] },
+  { q: 'brazilian mpb indie acoustic official -"type beat" -karaoke', lang: 'pt', dur: 'short', tierHint: 'indie', genres: ['Acoustic', 'Lo-Fi'], moods: ['癒やし', '深夜'] },
+  { q: 'nordic post rock ambient official video -"type beat" -karaoke', lang: 'en', dur: 'medium', tierHint: 'indie', genres: ['Ambient', 'Rock'], moods: ['壮大', '切ない'] },
+  { q: 'エレクトロニカ 日本語 インディーズ MV -カラオケ', lang: 'ja', dur: 'short', tierHint: 'indie', genres: ['Electronic', 'Ambient'], moods: ['深夜', '癒やし'] },
+  // 世界の良曲・王道名曲（famous / hidden_gem 安定確保枠）
+  { q: 'city pop japanese official music video -karaoke', lang: 'ja', dur: 'medium', tierHint: 'mainstream', genres: ['J-Pop', 'Electronic'], moods: ['深夜', '中毒性'] },
+  { q: 'alternative rock shoegaze official music video -"type beat" -karaoke', lang: 'en', dur: 'short', tierHint: 'mainstream', genres: ['Rock', 'Experimental'], moods: ['切ない', '壮大'] },
+  { q: 'acoustic folk indie singer official video -"type beat" -karaoke', lang: 'en', dur: 'short', tierHint: 'mainstream', genres: ['Acoustic', 'Ambient'], moods: ['癒やし', '切ない'] },
+  { q: 'synthwave electronic official music video -"type beat" -karaoke', lang: 'en', dur: 'short', tierHint: 'mainstream', genres: ['Electronic', 'IDM'], moods: ['疾走感', '深夜'] },
+  { q: 'indie rock classic official music video -"type beat" -karaoke', lang: 'en', dur: 'short', tierHint: 'mainstream', genres: ['Rock', 'Acoustic'], moods: ['疾走感', '切ない'] },
+  { q: 'j-pop official music video -karaoke', lang: 'ja', dur: 'short', tierHint: 'mainstream', genres: ['J-Pop', 'Rock'], moods: ['疾走感', '切ない'] }
 ];
 
 const VIBE_NOTE_VARIANTS = {
@@ -176,6 +180,20 @@ function cleanTitle(raw) {
   return (s || 'Untitled').slice(0, 120);
 }
 
+function countGenreSpamWords(text) {
+  const matches = String(text || '').toLowerCase().match(GENRE_SPAM_WORD_RE);
+  if (!matches) return 0;
+  return new Set(matches.map((s) => s.trim())).size;
+}
+
+function isGenreChainSpamTitle(title) {
+  const t = String(title || '');
+  const sepMatches = t.match(X_SEP_RE);
+  if (!sepMatches || sepMatches.length < 2) return false;
+  // 3語以上を x / × で繋ぎ、かつジャンル語を2語以上含むタイトルを除外（通常のコラボ曲は誤爆させない）
+  return countGenreSpamWords(t) >= 2;
+}
+
 function isNoisyTrack(title, description) {
   const t = String(title || '');
   const d = String(description || '').slice(0, 320);
@@ -184,6 +202,7 @@ function isNoisyTrack(title, description) {
   if (NOISE_RE.test(t) || NOISE_RE.test(d)) return true;
   if (BEAT_NOISE_RE.test(t) || BEAT_NOISE_RE.test(d)) return true;
   if (X_CHAIN_BEAT_TITLE_RE.test(t)) return true;
+  if (isGenreChainSpamTitle(t)) return true;
   if (PROD_BEAT_TRIGGER_RE.test(combined) && STANDALONE_BEAT_WORD_RE.test(combined)) return true;
   return false;
 }
@@ -194,14 +213,18 @@ function resolveArtistFromTitleAndChannel(title, rawChannelTitle) {
   const isTopicChannel = /\s*-\s*Topic$/i.test(channelRaw);
   const channelClean = cleanArtistName(channelRaw);
   const channelKey = normalizeArtistKey(channelClean);
+  const hasOfficialTitle = OFFICIAL_TITLE_RE.test(String(title || ''));
 
   let parsedArtist = '';
   const sepMatch = String(title || '').match(/^(.+?)\s+[-–—]\s+(.+)$/);
   if (sepMatch) {
     const left = sepMatch[1].trim().replace(/^["'「『]|["'」』]$/g, '').trim();
+    const symCount = (left.match(/[|\/\\,\[\]()#×]/g) || []).length + ((left.match(X_SEP_RE) || []).length * 2);
+    const looksLikeGenreSpam = countGenreSpamWords(left) >= 2 || (left.length > 30 && symCount >= 2);
     if (
       left.length >= 2 &&
-      left.length <= 50 &&
+      left.length <= 44 &&
+      !looksLikeGenreSpam &&
       !INVALID_ARTIST_LEFT_RE.test(left) &&
       !/[|]/.test(left) &&
       !/(?:music\s*video|official\s*video|official\s*audio|lyric\s*video)/i.test(left)
@@ -220,10 +243,12 @@ function resolveArtistFromTitleAndChannel(title, rawChannelTitle) {
     (channelKey === artistKey || channelKey.includes(artistKey) || artistKey.includes(channelKey))
   );
 
+  // 明確な再アップ・まとめ系チャンネルのみを警告対象とし、公式MV/Audioや本人一致は正規投稿として minor 判定を保持
   const isCuratorChannel = !isTopicChannel && CURATOR_CHANNEL_RE.test(channelRaw);
+  const isRegularUpload = isTopicChannel || channelMatchesArtist || (hasOfficialTitle && !isCuratorChannel);
   const hasPipeMismatch = String(title || '').includes('|') && !channelMatchesArtist;
   const hasTitleChannelMismatch = Boolean(parsedArtist) && !channelMatchesArtist;
-  const suspectedReuploadOrShowcase = !channelMatchesArtist && (
+  const suspectedReuploadOrShowcase = !isRegularUpload && (
     isCuratorChannel || hasPipeMismatch || hasTitleChannelMismatch
   );
 
@@ -231,6 +256,7 @@ function resolveArtistFromTitleAndChannel(title, rawChannelTitle) {
     artistName,
     artistKey,
     isTopicChannel,
+    hasOfficialTitle,
     channelMatchesArtist,
     suspectedReuploadOrShowcase
   };
@@ -388,14 +414,15 @@ function deduplicateCandidates(candidates) {
 
 function pickDailyRecipes(bucket) {
   const h = hashSeed(`yugen-discover|${bucket}`);
-  // 1リクエストあたりの search.list は最大3回に厳格制限（short と medium を必ず混在）
-  const shortRecipes = QUERY_RECIPES.filter((r) => r.dur === 'short');
-  const medRecipes = QUERY_RECIPES.filter((r) => r.dur === 'medium');
+  // 1リクエストあたりの search.list は最大3回を維持しつつ、王道(mainstream)1本 + インディーズ短尺1本 + 多様枠1本でティアと件数を安定確保
+  const mainstreamRecipes = QUERY_RECIPES.filter((r) => r.tierHint === 'mainstream');
+  const indieShortRecipes = QUERY_RECIPES.filter((r) => r.tierHint === 'indie' && r.dur === 'short');
+  const indieMedRecipes = QUERY_RECIPES.filter((r) => r.tierHint === 'indie' && r.dur === 'medium');
 
-  const r1 = shortRecipes[h % shortRecipes.length];
-  const r2 = medRecipes[(h >>> 5) % medRecipes.length];
-  const r3Pool = QUERY_RECIPES.filter((r) => r !== r1 && r !== r2);
-  const r3 = r3Pool[(h >>> 11) % r3Pool.length];
+  const r1 = mainstreamRecipes[h % mainstreamRecipes.length];
+  const r2 = indieShortRecipes[(h >>> 5) % indieShortRecipes.length];
+  const r3Pool = indieMedRecipes.filter((r) => r !== r1 && r !== r2);
+  const r3 = r3Pool[(h >>> 11) % r3Pool.length] || QUERY_RECIPES.find((r) => r !== r1 && r !== r2);
   return [r1, r2, r3].filter(Boolean);
 }
 
@@ -448,7 +475,7 @@ async function handler(req, res) {
     const recipes = pickDailyRecipes(bucket);
     const searchMap = new Map(); // videoId -> recipe
 
-    // 1. search.list（最大3回、short + medium を組み合わせ）
+    // 1. search.list（最大3回・maxResults=35でクォータ消費を増やさず候補母数を拡大）
     const searchResults = await Promise.all(
       recipes.map((recipe) => {
         const params = new URLSearchParams({
@@ -458,7 +485,7 @@ async function handler(req, res) {
           videoEmbeddable: 'true',
           videoDuration: recipe.dur,
           safeSearch: 'moderate',
-          maxResults: '20',
+          maxResults: '35',
           q: recipe.q,
           key: apiKey
         });
@@ -471,6 +498,8 @@ async function handler(req, res) {
     );
 
     let quotaOrAuthFailed = false;
+    // search.list 段階で明らかなノイズタイトルを先に除外し、3レシピから均等にラウンドロビンで最大50件収集
+    const recipeCleanLists = [];
     searchResults.forEach(({ recipe, out }) => {
       if (!out || !out.ok || !out.data || !Array.isArray(out.data.items)) {
         if (out && (out.status === 403 || out.status === 429 || out.status === 400)) {
@@ -478,13 +507,26 @@ async function handler(req, res) {
         }
         return;
       }
+      const cleanIds = [];
       out.data.items.forEach((item) => {
         const vid = item && item.id && item.id.videoId;
-        if (vid && YT_ID_RE.test(vid) && !searchMap.has(vid)) {
-          searchMap.set(vid, recipe);
-        }
+        if (!vid || !YT_ID_RE.test(vid)) return;
+        const sn = item.snippet || {};
+        if (isNoisyTrack(cleanTitle(sn.title), sn.description || '')) return;
+        cleanIds.push({ vid, recipe });
       });
+      if (cleanIds.length > 0) recipeCleanLists.push(cleanIds);
     });
+
+    const maxListLen = recipeCleanLists.reduce((m, list) => Math.max(m, list.length), 0);
+    for (let i = 0; i < maxListLen && searchMap.size < 50; i++) {
+      for (let r = 0; r < recipeCleanLists.length && searchMap.size < 50; r++) {
+        const entry = recipeCleanLists[r][i];
+        if (entry && !searchMap.has(entry.vid)) {
+          searchMap.set(entry.vid, entry.recipe);
+        }
+      }
+    }
 
     const videoIds = Array.from(searchMap.keys()).slice(0, 50);
     if (videoIds.length === 0) {
