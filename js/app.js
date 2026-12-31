@@ -2,7 +2,7 @@
   const DB = window.YugenDB;
   const REC = window.YugenRecommender;
   const SHARE = window.YugenShare;
-  const APP_VERSION = 'v29';
+  const APP_VERSION = 'v31';
   const MAX_BOOST = (DB && DB.MAX_BOOST) || 20;
   const MAX_TAGS = (DB && DB.MAX_TAGS) || 3;
   const MAX_TAPS = 1000; // firestore.rules の taps.size() <= 1000 制約と完全一致
@@ -4565,6 +4565,7 @@
     document.getElementById('modeToggleBtn').textContent = 'デモ音源へ切替';
     renderPlayerMeta(false);
     applyMvSizeUI();
+    ensurePlayerDebugControls();
     updateKizamuHud();
 
     const hint = document.getElementById('kizamuHint');
@@ -4654,6 +4655,22 @@
       state.player.gemDropCleanupTimer = null;
       if (layer.parentNode) layer.parentNode.removeChild(layer);
     }, 6800);
+  }
+
+  function ensurePlayerDebugControls() {
+    const existing = document.getElementById('playerDebugRow');
+    if (!isDebugMode) {
+      if (existing && existing.parentNode) existing.parentNode.removeChild(existing);
+      return;
+    }
+    if (existing) return;
+    const peaksRow = document.getElementById('livePeaksRow');
+    if (!peaksRow || !peaksRow.parentNode) return;
+    const row = document.createElement('div');
+    row.id = 'playerDebugRow';
+    row.className = 'player-debug-row';
+    row.innerHTML = '<button type="button" class="player-debug-btn" data-action="debug-test-gem-drop">💎 [検証] 原石演出をテスト再生</button>';
+    peaksRow.parentNode.insertBefore(row, peaksRow.nextSibling);
   }
 
   function checkMinorGemDrop() {
@@ -5836,6 +5853,12 @@
     }
     if (action === 'collect-mailbox') {
       handleCollectMailbox();
+      return;
+    }
+    if (action === 'debug-test-gem-drop') {
+      if (!isDebugMode) return;
+      // 本番の 2:00 原石落下演出をそのままテスト再生（state.player.gemDropped / localStorage / Firestore は一切汚さない）
+      triggerMinorGemDrop();
       return;
     }
     if (action === 'debug-reset-mailbox') {

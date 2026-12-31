@@ -4484,11 +4484,40 @@ body.theme-calm .reveal-tier-box.reveal-tier-famous {
   color: var(--text);
 }
 
+@keyframes minorGemReducedFade {
+  0% { opacity: 0; }
+  14% { opacity: 0.95; }
+  76% { opacity: 0.92; }
+  100% { opacity: 0; }
+}
+
+.player-debug-row {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 6px;
+}
+.player-debug-btn {
+  border: 1px dashed rgba(125, 211, 252, 0.55);
+  background: rgba(14, 34, 48, 0.72);
+  color: #BAE6FD;
+  font-size: 0.68rem;
+  font-weight: 700;
+  padding: 4px 10px;
+  border-radius: 999px;
+  cursor: pointer;
+  line-height: 1.3;
+  transition: background 0.15s ease, transform 0.12s ease;
+}
+.player-debug-btn:active {
+  transform: scale(0.95);
+  background: rgba(14, 34, 48, 0.95);
+}
+
 @media (prefers-reduced-motion: reduce) {
   .minor-gem-crystal {
     top: auto;
     bottom: 6px;
-    animation: minorGemRestFade 4.5s ease forwards;
+    animation: minorGemReducedFade 4.5s ease forwards;
   }
   .minor-gem-spark {
     animation: none;
