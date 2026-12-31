@@ -2,7 +2,7 @@
   const DB = window.YugenDB;
   const REC = window.YugenRecommender;
   const SHARE = window.YugenShare;
-  const APP_VERSION = 'v26';
+  const APP_VERSION = 'v27';
   const MAX_BOOST = (DB && DB.MAX_BOOST) || 20;
   const MAX_TAGS = (DB && DB.MAX_TAGS) || 3;
   const MAX_TAPS = 1000; // firestore.rules の taps.size() <= 1000 制約と完全一致

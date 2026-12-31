@@ -57,13 +57,16 @@ window.YugenPixelScene = (function () {
       y: i * 4
     })),
     cat: {
+      mode: 'walk',       // 'walk' | 'sleep' | 'jump'（待機時は常にwalk/sleepでy=0完全接地）
       x: 38,
       y: 0,
       vx: 0,
       vy: 0,
       dir: 1,
       squash: 0,
-      activeTimer: 0,
+      jumpEnergyTimer: 0,
+      modeTimer: 84,
+      wakeFlashTimer: 0,
       homeX: 38
     }
   };
@@ -468,6 +471,72 @@ window.YugenPixelScene = (function () {
     '..................',
     '..................'
   ];
+  // 可愛らしい猫：トコトコ歩き2フレーム（y=0完全接地・足がパタパタ動く）
+  const SPRITE_CAT_WALK_A = [
+    '..KK.....KK..KK.',
+    '.KCCK...KCCKKCCK',
+    '.KCCK...KCPKKPCK',
+    '..KCCK.KCCCCCCCCK',
+    '...KCCKKCCCKCCKCK',
+    '...KCCCCCCCHCCCCK',
+    '..KCCCCWWCCCCWWCK',
+    '..KCCCCCCCCCCCCCK',
+    '..KCCWWWWWWWWCCCK',
+    '..KCCCCCCCCCCCCCK',
+    '.KCCKKCCCCCCKKCCK',
+    '.KCCK.KKKKKK..KCCK',
+    '.KWWK.........KWWK',
+    '.KKKK.........KKKK'
+  ];
+  const SPRITE_CAT_WALK_B = [
+    '...KK....KK..KK.',
+    '..KCCK..KCCKKCCK',
+    '..KCCK..KCPKKPCK',
+    '..KCCK.KCCCCCCCCK',
+    '...KCCKKCCCKCCKCK',
+    '...KCCCCCCCHCCCCK',
+    '..KCCCCWWCCCCWWCK',
+    '..KCCCCCCCCCCCCCK',
+    '..KCCWWWWWWWWCCCK',
+    '..KCCCCCCCCCCCCCK',
+    '...KCCKKCCKKCCK..',
+    '...KCCK.KK.KCCK..',
+    '...KWWK....KWWK..',
+    '...KKKK....KKKK..'
+  ];
+  // 可愛らしい猫：ラグの上で丸くうずくまって寝る（呼吸上下2フレーム）
+  const SPRITE_CAT_SLEEP_A = [
+    '................',
+    '................',
+    '................',
+    '................',
+    '................',
+    '................',
+    '....KKKK.KK..KK.',
+    '..KKCCCCKCCKKCCK',
+    '.KCCCCCCCPKKPCKK',
+    'KCCCCWWCCCCCCCCK',
+    'KCCCWWWWCCKKCKCK',
+    'KCCCCCCCCCCCHCCK',
+    '.KCCCWWWWWWCCCK.',
+    '..KKKKKKKKKKKK..'
+  ];
+  const SPRITE_CAT_SLEEP_B = [
+    '................',
+    '................',
+    '................',
+    '................',
+    '................',
+    '....KKKK........',
+    '..KKCCCCKKK..KK.',
+    '.KCCCCCCCCCKKCCK',
+    'KCCCCCCCCCPKKPCK',
+    'KCCCCWWCCCCCCCCK',
+    'KCCCWWWWCCKKCKCK',
+    'KCCCCCCCCCCCHCCK',
+    '.KCCCWWWWWWCCCK.',
+    '..KKKKKKKKKKKK..'
+  ];
   const PAL_CAT = { K: '#241510', C: '#FFB85C', P: '#FFA0B8', H: '#FF6B93', W: '#FFFDF6' };
 
   // 近未来の浮遊ロボット（1px濃紺輪郭＋発光シアンバイザー・ブースト時発光パレット切替対応）
@@ -834,77 +903,177 @@ window.YugenPixelScene = (function () {
     });
     c.globalAlpha = 1;
 
-    // 左の猫：タップ／ホールド／バーストでラグ〜机の手前まで左右にぴょんぴょん放物線ジャンプ
+    // 左の猫（v27）：待機時は絶対に跳ねない（walk / sleep でy=0完全接地）→ タップ／ホールド／バーストで快感放物線ジャンプ
     const cat = cuteActors.cat;
-    const catMinX = 8;
-    const catMaxX = Math.max(48, chairX - 24);
+    const catMinX = 10;
+    const catMaxX = Math.max(50, chairX - 24);
+    const rugMinX = 20;
+    const rugMaxX = Math.min(catMaxX, 64);
     const catGroundY = H - 6;
+    const maxJumpH = (screenRect && !screenRect.isVirtual)
+      ? Math.max(10, (catGroundY - 14) - (screenRect.sy + screenRect.sh + 3))
+      : 28;
+
+    if (cat.wakeFlashTimer > 0) cat.wakeFlashTimer -= 1;
 
     if (!reduced) {
       if (cat.squash > 0) cat.squash -= 1;
-      if (cat.activeTimer > 0) {
-        cat.activeTimer -= 1;
-      }
 
-      // 物理更新（重力＆バウンド）
-      if (cat.y > 0 || cat.vy < 0) {
-        cat.x += cat.vx;
-        cat.y -= cat.vy;
-        cat.vy += 0.56; // 重力
+      if (cat.mode === 'jump') {
+        if (cat.jumpEnergyTimer > 0) {
+          cat.jumpEnergyTimer -= 1;
+        }
+
+        // 放物線物理更新（YouTube画面領域には絶対に重ねない）
+        if (cat.y > 0 || cat.vy < 0) {
+          cat.x += cat.vx;
+          cat.y -= cat.vy;
+          cat.vy += 0.62; // メリハリのある重力
+          if (cat.y > maxJumpH) {
+            cat.y = maxJumpH;
+            cat.vy = Math.max(0.25, cat.vy);
+          }
+          if (cat.x <= catMinX) {
+            cat.x = catMinX;
+            cat.dir = 1;
+            cat.vx = Math.abs(cat.vx);
+          } else if (cat.x >= catMaxX) {
+            cat.x = catMaxX;
+            cat.dir = -1;
+            cat.vx = -Math.abs(cat.vx);
+          }
+
+          // 着地判定
+          if (cat.y <= 0) {
+            cat.y = 0;
+            cat.vy = 0;
+            cat.squash = 2; // 着地時の1px潰れ
+            if (cat.jumpEnergyTimer > 6) {
+              // 連打・長押し・バースト継続中のみ次のジャンプへ
+              if (cat.x > catMaxX - 10) cat.dir = -1;
+              else if (cat.x < catMinX + 10) cat.dir = 1;
+              else if (Math.random() < 0.38) cat.dir *= -1;
+              cat.vx = cat.dir * (1.75 + Math.random() * 0.75);
+              cat.vy = -(3.7 + Math.random() * 1.0);
+            } else {
+              // 最後のpulseから約1.2〜1.7秒後の着地で確実にジャンプ終了→静かなwalk/sleepへ復帰
+              cat.vx = 0;
+              cat.jumpEnergyTimer = 0;
+              const onRug = cat.x >= rugMinX && cat.x <= rugMaxX;
+              cat.mode = (onRug && Math.random() < 0.45) ? 'sleep' : 'walk';
+              cat.modeTimer = cat.mode === 'sleep'
+                ? (95 + Math.floor(Math.random() * 40))
+                : (76 + Math.floor(Math.random() * 38));
+            }
+          }
+        } else {
+          // 地上かつエネルギー切れなら即座に待機状態へ戻す（待機中の垂直ジャンプを完全防止）
+          cat.y = 0;
+          cat.vy = 0;
+          cat.vx = 0;
+          cat.jumpEnergyTimer = 0;
+          cat.mode = 'walk';
+          cat.modeTimer = 82;
+        }
+      } else if (cat.mode === 'sleep') {
+        // 寝ている状態：y=0完全固定・移動ゼロ・数秒後に穏やかにwalkへ
+        cat.y = 0;
+        cat.vy = 0;
+        cat.vx = 0;
+        cat.modeTimer -= 1;
+        if (cat.modeTimer <= 0) {
+          cat.mode = 'walk';
+          cat.dir = cat.x > (rugMinX + rugMaxX) / 2 ? -1 : 1;
+          cat.modeTimer = 76 + Math.floor(Math.random() * 36);
+        }
+      } else {
+        // walk状態（トコトコ歩く）：y=0完全固定で低い一定速度の左右移動
+        cat.mode = 'walk';
+        cat.y = 0;
+        cat.vy = 0;
+        const walkSpeed = 0.28;
+        cat.x += cat.dir * walkSpeed;
         if (cat.x <= catMinX) {
           cat.x = catMinX;
           cat.dir = 1;
-          cat.vx = Math.abs(cat.vx);
         } else if (cat.x >= catMaxX) {
           cat.x = catMaxX;
           cat.dir = -1;
-          cat.vx = -Math.abs(cat.vx);
         }
-        if (cat.y <= 0) {
-          cat.y = 0;
-          cat.vy = 0;
-          cat.squash = 2; // 着地時の1px潰れ
-          if (cat.activeTimer > 4) {
-            // 次のジャンプへ自然に向き＆勢いを切り替え
-            if (cat.x > catMaxX - 10) cat.dir = -1;
-            else if (cat.x < catMinX + 10) cat.dir = 1;
-            else if (Math.random() < 0.35) cat.dir *= -1;
-            cat.vx = cat.dir * (1.45 + Math.random() * 0.85);
-            cat.vy = -(3.1 + Math.random() * 1.15);
+
+        cat.modeTimer -= 1;
+        if (cat.modeTimer <= 0) {
+          if (cat.x >= rugMinX && cat.x <= rugMaxX) {
+            cat.mode = 'sleep';
+            cat.vx = 0;
+            cat.modeTimer = 96 + Math.floor(Math.random() * 42);
           } else {
-            cat.vx *= 0.4;
+            // ラグの外にいたらラグ方向へ穏やかに向かってから寝る
+            cat.dir = cat.x < cat.homeX ? 1 : -1;
           }
         }
-      } else if (cat.activeTimer > 0) {
-        // 地上かつアクティブ時はすぐ次の小ジャンプへ
-        cat.vx = cat.dir * (1.5 + Math.random() * 0.7);
-        cat.vy = -(3.2 + Math.random() * 1.0);
-      } else {
-        // タップ途切れ後はラグ上の定位置（homeX）へ穏やかに戻って落ち着く
-        const dxHome = cat.homeX - cat.x;
-        if (Math.abs(dxHome) > 1.2) {
-          cat.dir = dxHome > 0 ? 1 : -1;
-          cat.x += cat.dir * 0.55;
-        } else {
-          cat.x = cat.homeX;
-          cat.dir = 1;
-          cat.vx = 0;
+      }
+    } else {
+      // reduced-motion時は常に地上固定
+      cat.y = 0;
+      cat.vy = 0;
+      cat.vx = 0;
+      if (cat.mode === 'jump') cat.mode = 'walk';
+    }
+
+    const cx = Math.floor(cat.x);
+    const jumpH = cat.mode === 'jump' ? Math.max(0, Math.round(cat.y)) : 0;
+    const shadowW = cat.mode === 'sleep'
+      ? 8
+      : Math.max(3, Math.round(7 - jumpH * 0.22));
+    const shadowAlpha = Math.max(0.12, 0.38 - jumpH * 0.014);
+    drawShadow(c, cx + 8, catGroundY, shadowW, shadowAlpha);
+
+    let catSprite = SPRITE_CAT_IDLE_OPEN;
+    if (cat.mode === 'jump' && jumpH > 1) {
+      catSprite = SPRITE_CAT_JUMP;
+    } else if (cat.mode === 'sleep') {
+      const breathe = !reduced && (Math.floor(t / 18) % 2 === 1);
+      catSprite = breathe ? SPRITE_CAT_SLEEP_B : SPRITE_CAT_SLEEP_A;
+    } else if (!reduced && cat.mode === 'walk') {
+      catSprite = (Math.floor(t / 5) % 2 === 0) ? SPRITE_CAT_WALK_A : SPRITE_CAT_WALK_B;
+    } else {
+      const catBlink = !reduced && (t % 70 < 4);
+      catSprite = catBlink ? SPRITE_CAT_IDLE_BLINK : SPRITE_CAT_IDLE_OPEN;
+    }
+    const squashOffsetY = cat.squash > 0 && jumpH === 0 ? 1 : 0;
+    drawSprite(c, cx, catGroundY - 14 - jumpH + squashOffsetY, catSprite, PAL_CAT, cat.dir < 0);
+
+    // 睡眠中：控えめな小さな「z」ドットが1つゆっくり浮かんで消える
+    if (cat.mode === 'sleep' && !reduced) {
+      const zCycle = t % 44;
+      if (zCycle < 30) {
+        const zp = zCycle / 30;
+        const zx = cx + (cat.dir < 0 ? 2 : 12) + Math.round(Math.sin(zp * Math.PI) * 1.5);
+        const zy = catGroundY - 10 - Math.round(zp * 7);
+        if (!isInsideScreen(zx, zy, 2)) {
+          c.globalAlpha = Math.sin(zp * Math.PI) * 0.78;
+          px(c, zx, zy, 3, 1, '#FFFDF6');
+          px(c, zx + 1, zy + 1, 1, 1, '#FDE68A');
+          px(c, zx, zy + 2, 3, 1, '#FFFDF6');
+          c.globalAlpha = 1;
         }
       }
     }
 
-    const cx = Math.floor(cat.x);
-    const jumpH = Math.max(0, Math.round(cat.y));
-    const shadowW = Math.max(3, Math.round(7 - jumpH * 0.22));
-    const shadowAlpha = Math.max(0.14, 0.38 - jumpH * 0.012);
-    drawShadow(c, cx + 8, catGroundY, shadowW, shadowAlpha);
-
-    const catBlink = !reduced && jumpH === 0 && (t % 70 < 4);
-    const catSprite = jumpH > 1
-      ? SPRITE_CAT_JUMP
-      : (catBlink ? SPRITE_CAT_IDLE_BLINK : SPRITE_CAT_IDLE_OPEN);
-    const squashOffsetY = cat.squash > 0 && jumpH === 0 ? 1 : 0;
-    drawSprite(c, cx, catGroundY - 14 - jumpH + squashOffsetY, catSprite, PAL_CAT, cat.dir < 0);
+    // タップで目覚め／ジャンプ開始した瞬間の小さな「！」輝き粒
+    if (cat.wakeFlashTimer > 0) {
+      const wx = cx + 7;
+      const wy = catGroundY - 18 - jumpH;
+      if (!isInsideScreen(wx, wy, 2)) {
+        c.globalAlpha = Math.min(1, cat.wakeFlashTimer / 6);
+        px(c, wx, wy, 1, 3, '#FEF08A');
+        px(c, wx, wy + 4, 1, 1, '#FF6BA8');
+        px(c, wx - 3, wy + 1, 1, 1, '#FFFFFF');
+        px(c, wx + 3, wy + 1, 1, 1, '#FFFFFF');
+        c.globalAlpha = 1;
+      }
+    }
   }
 
   /* =========================================================
@@ -1201,6 +1370,15 @@ window.YugenPixelScene = (function () {
 
   function start(themeName) {
     currentTheme = SCENE_RENDERERS[themeName] ? themeName : 'calm';
+    // 再生開始・再表示時は猫を落ち着いた地上待機状態（y=0）へ初期化
+    cuteActors.cat.mode = 'walk';
+    cuteActors.cat.jumpEnergyTimer = 0;
+    cuteActors.cat.modeTimer = 84;
+    cuteActors.cat.wakeFlashTimer = 0;
+    cuteActors.cat.y = 0;
+    cuteActors.cat.vx = 0;
+    cuteActors.cat.vy = 0;
+    cuteActors.cat.squash = 0;
     syncGeometry();
     if (!canvas) return;
     ctx = canvas.getContext('2d');
@@ -1234,8 +1412,12 @@ window.YugenPixelScene = (function () {
     particles = [];
     pulseEnergy = 0;
     holdGlow = 0;
-    cuteActors.cat.activeTimer = 0;
+    cuteActors.cat.mode = 'walk';
+    cuteActors.cat.jumpEnergyTimer = 0;
+    cuteActors.cat.modeTimer = 84;
+    cuteActors.cat.wakeFlashTimer = 0;
     cuteActors.cat.y = 0;
+    cuteActors.cat.vx = 0;
     cuteActors.cat.vy = 0;
     cuteActors.cat.squash = 0;
     cyberActors.robot.boostTimer = 0;
@@ -1272,15 +1454,25 @@ window.YugenPixelScene = (function () {
     if (!prefersReducedMotion()) {
       spawnParticles(currentTheme, type || 'tap');
 
-      // 可愛らしい（cute）：左の猫を左右にぴょんぴょん飛び回らせる（女の子は一切動かさない）
+      // 可愛らしい（cute）：寝ていても歩いていても即起き上がり、メリハリのある放物線ジャンプへ（女の子は一切動かさない）
       if (currentTheme === 'cute') {
         const cat = cuteActors.cat;
-        const dur = type === 'burst' ? 68 : (type === 'hold' ? 36 : 46);
-        cat.activeTimer = Math.max(cat.activeTimer, dur);
+        if (cat.mode !== 'jump') {
+          cat.wakeFlashTimer = 9;
+        }
+        cat.mode = 'jump';
+        const dur = type === 'burst' ? 30 : (type === 'hold' ? 22 : 24);
+        cat.jumpEnergyTimer = Math.max(cat.jumpEnergyTimer, dur);
         if (cat.y <= 3) {
-          if (Math.random() < 0.45) cat.dir *= -1;
-          cat.vx = cat.dir * (type === 'burst' ? 2.4 : 1.75 + Math.random() * 0.6);
-          cat.vy = -(type === 'burst' ? 4.5 : 3.5 + Math.random() * 0.9);
+          if (Math.random() < 0.42) cat.dir *= -1;
+          const speedX = type === 'burst'
+            ? (2.6 + Math.random() * 0.5)
+            : (type === 'hold' ? (2.15 + Math.random() * 0.5) : (1.85 + Math.random() * 0.55));
+          const jumpV = type === 'burst'
+            ? (4.9 + Math.random() * 0.5)
+            : (type === 'hold' ? (4.3 + Math.random() * 0.6) : (4.1 + Math.random() * 0.7));
+          cat.vx = cat.dir * speedX;
+          cat.vy = -jumpV;
         }
       }
 
@@ -1295,6 +1487,14 @@ window.YugenPixelScene = (function () {
         }
       }
     } else {
+      // reduced-motion時は激しいジャンプをせず穏やかな反応（起床＋控えめな輝きのみ）
+      if (currentTheme === 'cute') {
+        const cat = cuteActors.cat;
+        cat.mode = 'walk';
+        cat.y = 0;
+        cat.vy = 0;
+        cat.wakeFlashTimer = 8;
+      }
       drawFrame();
     }
   }
