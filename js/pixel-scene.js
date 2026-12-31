@@ -57,16 +57,20 @@ window.YugenPixelScene = (function () {
       y: i * 4
     })),
     cat: {
-      mode: 'walk',       // 'walk' | 'sleep' | 'jump'（待機時は常にwalk/sleepでy=0完全接地）
+      mode: 'walk',          // 'walk' | 'sleep' | 'jump' | 'landed'（待機時はy=0完全接地）
       x: 38,
       y: 0,
       vx: 0,
       vy: 0,
       dir: 1,
       squash: 0,
-      jumpEnergyTimer: 0,
+      airJumpsUsed: 0,       // 0:地上 / 1:1段目ジャンプ中 / 2:二段ジャンプ済み
+      bufferedJumpUntil: 0,  // airJumpsUsed===2 の着地直前先行入力（最大100ms）
+      landIdleTimer: 0,      // 着地後の静かな待機（約1.2秒でwalk/sleepへ復帰）
       modeTimer: 84,
       wakeFlashTimer: 0,
+      doubleJumpFx: null,    // 二段ジャンプ発動時の足元リング＆キラキラ粒
+      lastTapMs: 0,          // 短時間重複イベント抑止ガード
       homeX: 38
     }
   };
@@ -903,7 +907,7 @@ window.YugenPixelScene = (function () {
     });
     c.globalAlpha = 1;
 
-    // 左の猫（v27）：待機時は絶対に跳ねない（walk / sleep でy=0完全接地）→ タップ／ホールド／バーストで快感放物線ジャンプ
+    // 左の猫（v28）：1タップ＝ちょうど1回ジャンプ、空中タップ＝キレのある二段ジャンプ（自動2回目ジャンプ完全廃止）
     const cat = cuteActors.cat;
     const catMinX = 10;
     const catMaxX = Math.max(50, chairX - 24);
@@ -915,15 +919,15 @@ window.YugenPixelScene = (function () {
       : 28;
 
     if (cat.wakeFlashTimer > 0) cat.wakeFlashTimer -= 1;
+    if (cat.doubleJumpFx) {
+      cat.doubleJumpFx.life -= 1;
+      if (cat.doubleJumpFx.life <= 0) cat.doubleJumpFx = null;
+    }
 
     if (!reduced) {
       if (cat.squash > 0) cat.squash -= 1;
 
       if (cat.mode === 'jump') {
-        if (cat.jumpEnergyTimer > 0) {
-          cat.jumpEnergyTimer -= 1;
-        }
-
         // 放物線物理更新（YouTube画面領域には絶対に重ねない）
         if (cat.y > 0 || cat.vy < 0) {
           cat.x += cat.vx;
@@ -943,43 +947,59 @@ window.YugenPixelScene = (function () {
             cat.vx = -Math.abs(cat.vx);
           }
 
-          // 着地判定
+          // 着地判定：自動再ジャンプは一切せず、1px潰れて着地待機へ（100ms先行入力がある場合のみ次1回を発動）
           if (cat.y <= 0) {
             cat.y = 0;
             cat.vy = 0;
+            cat.vx = 0;
             cat.squash = 2; // 着地時の1px潰れ
-            if (cat.jumpEnergyTimer > 6) {
-              // 連打・長押し・バースト継続中のみ次のジャンプへ
-              if (cat.x > catMaxX - 10) cat.dir = -1;
-              else if (cat.x < catMinX + 10) cat.dir = 1;
+            cat.airJumpsUsed = 0;
+
+            const nowMs = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
+            if (cat.bufferedJumpUntil > nowMs) {
+              cat.bufferedJumpUntil = 0;
+              if (cat.x > catMaxX - 12) cat.dir = -1;
+              else if (cat.x < catMinX + 12) cat.dir = 1;
               else if (Math.random() < 0.38) cat.dir *= -1;
-              cat.vx = cat.dir * (1.75 + Math.random() * 0.75);
-              cat.vy = -(3.7 + Math.random() * 1.0);
+              cat.airJumpsUsed = 1;
+              cat.vx = cat.dir * (1.85 + Math.random() * 0.55);
+              cat.vy = -(4.15 + Math.random() * 0.55);
             } else {
-              // 最後のpulseから約1.2〜1.7秒後の着地で確実にジャンプ終了→静かなwalk/sleepへ復帰
-              cat.vx = 0;
-              cat.jumpEnergyTimer = 0;
-              const onRug = cat.x >= rugMinX && cat.x <= rugMaxX;
-              cat.mode = (onRug && Math.random() < 0.45) ? 'sleep' : 'walk';
-              cat.modeTimer = cat.mode === 'sleep'
-                ? (95 + Math.floor(Math.random() * 40))
-                : (76 + Math.floor(Math.random() * 38));
+              cat.bufferedJumpUntil = 0;
+              cat.mode = 'landed';
+              cat.landIdleTimer = 22; // 約1.2秒（18fps × 22f）静かに着地待機→walk/sleepへ
             }
           }
         } else {
-          // 地上かつエネルギー切れなら即座に待機状態へ戻す（待機中の垂直ジャンプを完全防止）
+          // 地上なら即座に着地待機へ戻す
           cat.y = 0;
           cat.vy = 0;
           cat.vx = 0;
-          cat.jumpEnergyTimer = 0;
-          cat.mode = 'walk';
-          cat.modeTimer = 82;
+          cat.airJumpsUsed = 0;
+          cat.bufferedJumpUntil = 0;
+          cat.mode = 'landed';
+          cat.landIdleTimer = 22;
+        }
+      } else if (cat.mode === 'landed') {
+        // 着地後の静かな待機（y=0完全接地・約1.2秒タップが無ければ穏やかなwalk/sleepへ戻る）
+        cat.y = 0;
+        cat.vy = 0;
+        cat.vx = 0;
+        cat.airJumpsUsed = 0;
+        cat.landIdleTimer -= 1;
+        if (cat.landIdleTimer <= 0) {
+          const onRug = cat.x >= rugMinX && cat.x <= rugMaxX;
+          cat.mode = (onRug && Math.random() < 0.45) ? 'sleep' : 'walk';
+          cat.modeTimer = cat.mode === 'sleep'
+            ? (95 + Math.floor(Math.random() * 40))
+            : (76 + Math.floor(Math.random() * 38));
         }
       } else if (cat.mode === 'sleep') {
         // 寝ている状態：y=0完全固定・移動ゼロ・数秒後に穏やかにwalkへ
         cat.y = 0;
         cat.vy = 0;
         cat.vx = 0;
+        cat.airJumpsUsed = 0;
         cat.modeTimer -= 1;
         if (cat.modeTimer <= 0) {
           cat.mode = 'walk';
@@ -991,6 +1011,7 @@ window.YugenPixelScene = (function () {
         cat.mode = 'walk';
         cat.y = 0;
         cat.vy = 0;
+        cat.airJumpsUsed = 0;
         const walkSpeed = 0.28;
         cat.x += cat.dir * walkSpeed;
         if (cat.x <= catMinX) {
@@ -1018,7 +1039,9 @@ window.YugenPixelScene = (function () {
       cat.y = 0;
       cat.vy = 0;
       cat.vx = 0;
-      if (cat.mode === 'jump') cat.mode = 'walk';
+      cat.airJumpsUsed = 0;
+      cat.bufferedJumpUntil = 0;
+      if (cat.mode === 'jump' || cat.mode === 'landed') cat.mode = 'walk';
     }
 
     const cx = Math.floor(cat.x);
@@ -1043,6 +1066,22 @@ window.YugenPixelScene = (function () {
     }
     const squashOffsetY = cat.squash > 0 && jumpH === 0 ? 1 : 0;
     drawSprite(c, cx, catGroundY - 14 - jumpH + squashOffsetY, catSprite, PAL_CAT, cat.dir < 0);
+
+    // 二段ジャンプ／バースト発動時の足元リング＆キラキラ粒（2〜4ドット・YouTube画面外のみ描画）
+    if (cat.doubleJumpFx && !reduced) {
+      const fx = cat.doubleJumpFx;
+      const p = 1 - fx.life / 9;
+      const spread = Math.round(3 + p * 6);
+      const fy = Math.floor(fx.y + p * 2);
+      const fcx = Math.floor(fx.x);
+      c.globalAlpha = Math.max(0.15, (fx.life / 9) * 0.95);
+      if (!isInsideScreen(fcx - spread, fy, 2)) px(c, fcx - spread, fy, 2, 1, '#FFFFFF');
+      if (!isInsideScreen(fcx + spread - 1, fy, 2)) px(c, fcx + spread - 1, fy, 2, 1, '#FEF08A');
+      if (!isInsideScreen(fcx - 1, fy + 1, 2)) px(c, fcx - 1, fy + 1, 3, 1, '#FF6BA8');
+      if (!isInsideScreen(fcx - Math.round(spread * 0.6), fy - 2, 2)) px(c, fcx - Math.round(spread * 0.6), fy - 2, 1, 1, '#7DD3FC');
+      if (!isInsideScreen(fcx + Math.round(spread * 0.6), fy - 2, 2)) px(c, fcx + Math.round(spread * 0.6), fy - 2, 1, 1, '#FFFFFF');
+      c.globalAlpha = 1;
+    }
 
     // 睡眠中：控えめな小さな「z」ドットが1つゆっくり浮かんで消える
     if (cat.mode === 'sleep' && !reduced) {
@@ -1368,17 +1407,25 @@ window.YugenPixelScene = (function () {
     drawFrame();
   }
 
-  function start(themeName) {
-    currentTheme = SCENE_RENDERERS[themeName] ? themeName : 'calm';
-    // 再生開始・再表示時は猫を落ち着いた地上待機状態（y=0）へ初期化
+  function resetCuteCatIdle() {
     cuteActors.cat.mode = 'walk';
-    cuteActors.cat.jumpEnergyTimer = 0;
+    cuteActors.cat.airJumpsUsed = 0;
+    cuteActors.cat.bufferedJumpUntil = 0;
+    cuteActors.cat.landIdleTimer = 0;
     cuteActors.cat.modeTimer = 84;
     cuteActors.cat.wakeFlashTimer = 0;
+    cuteActors.cat.doubleJumpFx = null;
+    cuteActors.cat.lastTapMs = 0;
     cuteActors.cat.y = 0;
     cuteActors.cat.vx = 0;
     cuteActors.cat.vy = 0;
     cuteActors.cat.squash = 0;
+  }
+
+  function start(themeName) {
+    currentTheme = SCENE_RENDERERS[themeName] ? themeName : 'calm';
+    // 再生開始・再表示時は猫を落ち着いた地上待機状態（y=0）へ初期化
+    resetCuteCatIdle();
     syncGeometry();
     if (!canvas) return;
     ctx = canvas.getContext('2d');
@@ -1412,14 +1459,7 @@ window.YugenPixelScene = (function () {
     particles = [];
     pulseEnergy = 0;
     holdGlow = 0;
-    cuteActors.cat.mode = 'walk';
-    cuteActors.cat.jumpEnergyTimer = 0;
-    cuteActors.cat.modeTimer = 84;
-    cuteActors.cat.wakeFlashTimer = 0;
-    cuteActors.cat.y = 0;
-    cuteActors.cat.vx = 0;
-    cuteActors.cat.vy = 0;
-    cuteActors.cat.squash = 0;
+    resetCuteCatIdle();
     cyberActors.robot.boostTimer = 0;
     cyberActors.robot.targetSpeed = ROBOT_IDLE_SPEED;
     cyberActors.robot.vx = cyberActors.robot.dir * ROBOT_IDLE_SPEED;
@@ -1454,25 +1494,82 @@ window.YugenPixelScene = (function () {
     if (!prefersReducedMotion()) {
       spawnParticles(currentTheme, type || 'tap');
 
-      // 可愛らしい（cute）：寝ていても歩いていても即起き上がり、メリハリのある放物線ジャンプへ（女の子は一切動かさない）
+      // 可愛らしい（cute）：1タップ＝1回ジャンプ、空中タップ＝キレのある二段ジャンプ（女の子は一切動かさない）
       if (currentTheme === 'cute') {
         const cat = cuteActors.cat;
-        if (cat.mode !== 'jump') {
-          cat.wakeFlashTimer = 9;
-        }
-        cat.mode = 'jump';
-        const dur = type === 'burst' ? 30 : (type === 'hold' ? 22 : 24);
-        cat.jumpEnergyTimer = Math.max(cat.jumpEnergyTimer, dur);
-        if (cat.y <= 3) {
-          if (Math.random() < 0.42) cat.dir *= -1;
-          const speedX = type === 'burst'
-            ? (2.6 + Math.random() * 0.5)
-            : (type === 'hold' ? (2.15 + Math.random() * 0.5) : (1.85 + Math.random() * 0.55));
-          const jumpV = type === 'burst'
-            ? (4.9 + Math.random() * 0.5)
-            : (type === 'hold' ? (4.3 + Math.random() * 0.6) : (4.1 + Math.random() * 0.7));
-          cat.vx = cat.dir * speedX;
-          cat.vy = -jumpV;
+        const catGroundY = H - 6;
+        const catMinX = 10;
+        const catMaxX = Math.max(50, (W - 40) - 24);
+        const nowMs = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
+
+        if (type === 'burst') {
+          // 解放バースト：大きめの単発スーパージャンプ（airJumpsUsed=2 固定で着地後の余計な2回目なし）
+          cat.wakeFlashTimer = 11;
+          cat.mode = 'jump';
+          cat.airJumpsUsed = 2;
+          cat.bufferedJumpUntil = 0;
+          cat.landIdleTimer = 0;
+          if (cat.x > catMaxX - 12) cat.dir = -1;
+          else if (cat.x < catMinX + 12) cat.dir = 1;
+          else if (Math.random() < 0.5) cat.dir *= -1;
+          cat.vx = cat.dir * (2.6 + Math.random() * 0.5);
+          cat.vy = -(5.05 + Math.random() * 0.4);
+          cat.doubleJumpFx = { x: cat.x + 8, y: catGroundY - Math.round(cat.y) - 2, life: 9 };
+        } else if (type === 'hold') {
+          // ホールド刻み（250ms間隔）：地上なら1段目、下降中なら二段ジャンプのみ（自動連鎖なし）
+          if (cat.y <= 0 && cat.airJumpsUsed === 0) {
+            if (cat.mode === 'sleep' || cat.mode === 'walk') cat.wakeFlashTimer = 8;
+            cat.mode = 'jump';
+            cat.airJumpsUsed = 1;
+            cat.bufferedJumpUntil = 0;
+            cat.landIdleTimer = 0;
+            if (cat.x > catMaxX - 12) cat.dir = -1;
+            else if (cat.x < catMinX + 12) cat.dir = 1;
+            else if (Math.random() < 0.42) cat.dir *= -1;
+            cat.vx = cat.dir * (2.05 + Math.random() * 0.45);
+            cat.vy = -(4.25 + Math.random() * 0.45);
+          } else if (cat.mode === 'jump' && cat.airJumpsUsed === 1 && cat.vy > 0.35) {
+            cat.airJumpsUsed = 2;
+            if (cat.x > catMaxX - 12) cat.dir = -1;
+            else if (cat.x < catMinX + 12) cat.dir = 1;
+            else if (Math.random() < 0.5) cat.dir *= -1;
+            cat.vx = cat.dir * (2.25 + Math.random() * 0.45);
+            cat.vy = -(4.2 + Math.random() * 0.4);
+            cat.doubleJumpFx = { x: cat.x + 8, y: catGroundY - Math.round(cat.y) - 2, life: 9 };
+          }
+        } else {
+          // 短タップ（tap）：35ms以内の同一イベント重複のみ抑止
+          if (nowMs - cat.lastTapMs >= 35) {
+            cat.lastTapMs = nowMs;
+            if (cat.y <= 0 && cat.airJumpsUsed === 0) {
+              // 地上タップ：ちょうど1回の放物線ジャンプ
+              if (cat.mode === 'sleep' || cat.mode === 'walk') cat.wakeFlashTimer = 9;
+              cat.mode = 'jump';
+              cat.airJumpsUsed = 1;
+              cat.bufferedJumpUntil = 0;
+              cat.landIdleTimer = 0;
+              if (cat.x > catMaxX - 12) cat.dir = -1;
+              else if (cat.x < catMinX + 12) cat.dir = 1;
+              else if (Math.random() < 0.38) cat.dir *= -1;
+              cat.vx = cat.dir * (1.85 + Math.random() * 0.55);
+              cat.vy = -(4.15 + Math.random() * 0.55);
+            } else if (cat.mode === 'jump' && cat.airJumpsUsed === 1) {
+              // 1回目ジャンプ中の空中タップ：キレのある二段ジャンプ＋足元キラキラ粒
+              cat.airJumpsUsed = 2;
+              cat.bufferedJumpUntil = 0;
+              if (cat.x > catMaxX - 12) cat.dir = -1;
+              else if (cat.x < catMinX + 12) cat.dir = 1;
+              else if (Math.random() < 0.55) cat.dir *= -1;
+              cat.vx = cat.dir * (2.25 + Math.random() * 0.5);
+              cat.vy = -(4.25 + Math.random() * 0.45);
+              cat.doubleJumpFx = { x: cat.x + 8, y: catGroundY - Math.round(cat.y) - 2, life: 9 };
+            } else if (cat.mode === 'jump' && cat.airJumpsUsed >= 2) {
+              // 二段ジャンプ中の連打：破綻防止のため基本無視、着地直前100msのみ先行入力を受付
+              if (cat.vy > 0 && cat.y <= 9) {
+                cat.bufferedJumpUntil = nowMs + 100;
+              }
+            }
+          }
         }
       }
 

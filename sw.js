@@ -1,4 +1,4 @@
-const CACHE_NAME = 'yugen-music-v27';
+const CACHE_NAME = 'yugen-music-v28';
 const ASSETS = [
   '/',
   '/index.html',
