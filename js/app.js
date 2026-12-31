@@ -2,7 +2,7 @@
   const DB = window.YugenDB;
   const REC = window.YugenRecommender;
   const SHARE = window.YugenShare;
-  const APP_VERSION = 'v25';
+  const APP_VERSION = 'v26';
   const MAX_BOOST = (DB && DB.MAX_BOOST) || 20;
   const MAX_TAGS = (DB && DB.MAX_TAGS) || 3;
   const MAX_TAPS = 1000; // firestore.rules の taps.size() <= 1000 制約と完全一致
@@ -307,6 +307,9 @@
     mailboxCollectedDate: loadMailboxCollectedDate(),
     isCollectingMailbox: false,
     mailboxCollectTimer: null,
+    mailboxCollectTimers: [],
+    mailboxFlyRafs: [],
+    mailboxNeedsRerender: false,
     mailboxJustCollected: false,
     debugForceMailbox: false,
     onboardingSlide: 0,
@@ -2110,9 +2113,41 @@
       clearTimeout(state.mailboxCollectTimer);
       state.mailboxCollectTimer = null;
     }
+    if (Array.isArray(state.mailboxCollectTimers) && state.mailboxCollectTimers.length > 0) {
+      state.mailboxCollectTimers.forEach((tid) => clearTimeout(tid));
+      state.mailboxCollectTimers = [];
+    }
+    if (Array.isArray(state.mailboxFlyRafs) && state.mailboxFlyRafs.length > 0) {
+      state.mailboxFlyRafs.forEach((rid) => cancelAnimationFrame(rid));
+      state.mailboxFlyRafs = [];
+    }
+    if (window.YugenSound && typeof window.YugenSound.stopMailboxSound === 'function') {
+      window.YugenSound.stopMailboxSound();
+    }
+    const flyLayer = document.getElementById('mailboxFlyLayer');
+    if (flyLayer && flyLayer.parentNode) {
+      flyLayer.parentNode.removeChild(flyLayer);
+    }
     state.isCollectingMailbox = false;
+    state.mailboxNeedsRerender = false;
+
+    const stage = document.getElementById('mailboxStage');
+    if (stage) {
+      stage.classList.remove('is-collapsing');
+      stage.style.height = '';
+      stage.style.marginTop = '';
+      stage.style.marginBottom = '';
+    }
     const card = document.getElementById('mailboxCard');
-    if (card) card.classList.remove('is-collecting');
+    if (card) card.classList.remove('is-opening', 'is-retiring');
+
+    const envList = document.getElementById('envelopesList');
+    if (envList) {
+      envList.classList.remove('is-mailbox-landing');
+      envList.querySelectorAll('.envelope-wrapper').forEach((el) => {
+        el.classList.remove('is-awaiting-land', 'is-just-landed');
+      });
+    }
   }
 
   function buildMailboxSvg() {
@@ -2124,29 +2159,32 @@
             <stop offset="100%" stop-color="var(--accent)" stop-opacity="0.96" />
           </linearGradient>
           <radialGradient id="mbSlotGlow" cx="50%" cy="50%" r="50%">
-            <stop offset="0%" stop-color="#FFE7A0" stop-opacity="0.95" />
+            <stop offset="0%" stop-color="#FFE9A8" stop-opacity="0.98" />
+            <stop offset="55%" stop-color="#F4C76E" stop-opacity="0.48" />
             <stop offset="100%" stop-color="#FFE7A0" stop-opacity="0" />
           </radialGradient>
         </defs>
         <!-- 支柱 -->
         <rect x="60" y="76" width="12" height="32" rx="3" fill="var(--border)" />
         <ellipse cx="66" cy="108" rx="28" ry="4" fill="rgba(0,0,0,0.16)" />
-        <!-- 投函口の淡い光 -->
-        <ellipse class="mailbox-slot-glow" cx="56" cy="40" rx="26" ry="11" fill="url(#mbSlotGlow)" />
         <!-- 覗いている封筒 -->
         <g class="mailbox-peek-letter">
-          <rect x="38" y="22" width="36" height="24" rx="4" fill="#FFFDF7" stroke="var(--border)" stroke-width="1.4" />
-          <path d="M39 24 L56 35 L73 24" fill="none" stroke="var(--primary)" stroke-width="1.5" stroke-linecap="round" />
-          <circle cx="56" cy="34" r="3.4" fill="var(--accent)" />
+          <rect x="36" y="21" width="36" height="24" rx="4" fill="#FFFDF7" stroke="var(--border)" stroke-width="1.4" />
+          <path d="M37 23 L54 34 L71 23" fill="none" stroke="var(--primary)" stroke-width="1.5" stroke-linecap="round" />
+          <circle cx="54" cy="33" r="3.4" fill="var(--accent)" />
         </g>
         <!-- ポスト本体 -->
         <path d="M24 44 C24 31, 34 24, 56 24 L82 24 C95 24, 102 32, 102 44 L102 78 C102 81, 99 84, 95 84 L31 84 C27 84, 24 81, 24 78 Z" fill="url(#mbBodyGrad)" />
         <!-- 正面アーチ面 -->
         <path d="M28 45 C28 35, 36 28, 52 28 C68 28, 76 35, 76 45 L76 80 L28 80 Z" fill="var(--surface)" fill-opacity="0.22" />
-        <!-- 投函口 -->
-        <rect x="36" y="42" width="32" height="7" rx="3.5" fill="rgba(12,14,22,0.72)" />
+        <!-- 投函口内部の光（開放時に明るく漏れる） -->
+        <ellipse class="mailbox-slot-glow" cx="52" cy="45" rx="26" ry="12" fill="url(#mbSlotGlow)" />
+        <!-- 投函口スリット（飛び出し起点の基準Rect） -->
+        <rect id="mailboxSlotOrigin" x="35" y="42" width="34" height="8" rx="4" fill="rgba(12,14,22,0.82)" />
+        <!-- 投函口フタ（フラップ：開放時に上へパカッと開く） -->
+        <rect class="mailbox-lid" x="33" y="40" width="38" height="7" rx="3.2" fill="var(--surface)" fill-opacity="0.92" stroke="var(--border)" stroke-width="1" />
         <!-- 小さな星装飾 -->
-        <text x="52" y="68" text-anchor="middle" font-size="11" fill="#FFF6DC" opacity="0.9">✦ 3</text>
+        <text x="52" y="69" text-anchor="middle" font-size="11" fill="#FFF6DC" opacity="0.9">✦ 3</text>
         <!-- 横の旗（立っている状態 → 受け取りで倒れる） -->
         <g class="mailbox-flag">
           <rect x="93" y="26" width="4" height="32" rx="2" fill="#FFF6DC" />
@@ -2157,29 +2195,261 @@
     `;
   }
 
+  function buildEnvelopeCardHtml(t, options) {
+    const opts = options || {};
+    const isRevealed = !!state.revealedTracks[t.id];
+    const primaryTag = getPrimaryTag(t);
+    const silhouetteSvg = buildSilhouetteSvg(getEnvelopeSilhouetteBins(t), t.id);
+    const extraCls = opts.awaitingLand
+      ? ' is-awaiting-land'
+      : (opts.staggerIn ? ' is-stagger-in' : '');
+    const extraStyle = opts.staggerIn
+      ? ` style="--stagger-delay:${(opts.idx || 0) * 90}ms"`
+      : '';
+
+    return `
+      <div class="envelope-wrapper${extraCls}"${extraStyle} id="env-${esc(t.id)}" data-track-id="${esc(t.id)}">
+        <div class="envelope-stage" data-action="open-blind-envelope" data-id="${esc(t.id)}">
+          <div class="env-back"></div>
+          <div class="env-inner-glow"></div>
+          <div class="env-rising-card" aria-hidden="true">
+            <div class="env-rising-head">
+              <span>${esc(t.icon)} ${esc(t.slot)}</span>
+              <span># ${esc(primaryTag)}</span>
+            </div>
+            <div class="env-rising-sil">${silhouetteSvg}</div>
+          </div>
+          <span class="cyber-status">${isRevealed ? 'REVEALED' : 'BLIND // 21:00 JST'}</span>
+
+          <div class="env-front">
+            <div class="env-blind-body">
+              <div class="env-silhouette">${silhouetteSvg}</div>
+              <div class="env-front-meta">
+                <div style="min-width:0; flex:1;">
+                  <div class="env-slot-title">${esc(t.icon)} ${esc(t.slot)}｜${esc(t.slotSub)}</div>
+                  ${isRevealed
+                    ? `<div class="env-revealed-line">${esc(t.title)} / ${esc(t.artist)}</div>`
+                    : ''}
+                  <span class="env-tag-pill"># ${esc(primaryTag)}</span>
+                </div>
+                <span class="env-tap-hint">${isRevealed ? '手紙を開く' : '封印をタップして開く'}</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="env-flap"></div>
+          <div class="env-seal">${esc(t.icon)}</div>
+        </div>
+      </div>
+    `;
+  }
+
+  function scheduleMailboxTimer(fn, ms) {
+    const tid = setTimeout(() => {
+      state.mailboxCollectTimers = state.mailboxCollectTimers.filter((x) => x !== tid);
+      fn();
+    }, ms);
+    state.mailboxCollectTimers.push(tid);
+    return tid;
+  }
+
+  function launchFlyingEnvelope(flyLayer, track, idx, fallbackOrigin) {
+    const realWrapper = document.getElementById('env-' + track.id);
+    const realStage = realWrapper ? realWrapper.querySelector('.envelope-stage') : null;
+    if (!realWrapper || !realStage) return;
+
+    // 出現瞬間に紙スライド音（シュッ／サッ／サッ）を同期再生
+    if (window.YugenSound && typeof window.YugenSound.playMailFlySound === 'function') {
+      window.YugenSound.playMailFlySound(idx);
+    }
+    vibrateSafe(8);
+
+    const slotEl = document.getElementById('mailboxSlotOrigin');
+    const sRect = slotEl ? slotEl.getBoundingClientRect() : fallbackOrigin;
+    const startCx = sRect.left + sRect.width / 2;
+    const startCy = sRect.top + sRect.height / 2;
+
+    const initTarget = realStage.getBoundingClientRect();
+    const targetW = Math.max(160, initTarget.width);
+    const targetH = Math.max(120, initTarget.height);
+
+    const flyEl = document.createElement('div');
+    flyEl.className = 'mailbox-fly-envelope';
+    flyEl.style.width = targetW + 'px';
+    flyEl.style.height = targetH + 'px';
+    const primaryTag = getPrimaryTag(track);
+    flyEl.innerHTML = `
+      <div class="mailbox-fly-flap"></div>
+      <div class="mailbox-fly-seal">${esc(track.icon)}</div>
+      <div class="mailbox-fly-foot">
+        <span class="mailbox-fly-slot">${esc(track.icon)} ${esc(track.slot)}</span>
+        <span class="mailbox-fly-tag"># ${esc(primaryTag)}</span>
+      </div>
+    `;
+    flyLayer.appendChild(flyEl);
+
+    const startRot = [-13, 8, -9][idx] || -8;
+    const curveShiftX = [-34, 28, -22][idx] || 0;
+    const arcLiftY = [78, 68, 58][idx] || 66;
+    const flightMs = 420;
+    const t0 = performance.now();
+
+    const step = (now) => {
+      if (!state.isCollectingMailbox) {
+        if (flyEl.parentNode) flyEl.parentNode.removeChild(flyEl);
+        return;
+      }
+
+      const rawP = Math.min(1, (now - t0) / flightMs);
+      // 滑らかな加速→減速イージング（着地直前にピタッと収まる）
+      const e = 1 - Math.pow(1 - rawP, 3);
+
+      // 実カードの最新Rectを毎フレーム参照（縦1列でも横3列でも1pxのズレなし）
+      const liveRect = realStage.getBoundingClientRect();
+      const endCx = liveRect.left + liveRect.width / 2;
+      const endCy = liveRect.top + liveRect.height / 2;
+
+      const ctrlX = (startCx + endCx) / 2 + curveShiftX;
+      const ctrlY = Math.min(startCy, endCy) - arcLiftY;
+
+      const inv = 1 - e;
+      const cx = inv * inv * startCx + 2 * inv * e * ctrlX + e * e * endCx;
+      const cy = inv * inv * startCy + 2 * inv * e * ctrlY + e * e * endCy;
+
+      const scale = 0.22 + 0.78 * e;
+      const rot = startRot * (1 - e);
+      const opacity = rawP < 0.14 ? (rawP / 0.14) : 1;
+
+      const tx = cx - targetW / 2;
+      const ty = cy - targetH / 2;
+
+      flyEl.style.opacity = opacity.toFixed(3);
+      flyEl.style.transform = `translate3d(${tx.toFixed(1)}px, ${ty.toFixed(1)}px, 0) scale(${scale.toFixed(4)}) rotate(${rot.toFixed(2)}deg)`;
+
+      if (rawP < 1) {
+        const rid = requestAnimationFrame(step);
+        state.mailboxFlyRafs.push(rid);
+      } else {
+        // 着地フレームで本物カードへ同期切替（空白・チラつきゼロ＋軽いバウンド）
+        realWrapper.classList.remove('is-awaiting-land');
+        realWrapper.classList.add('is-just-landed');
+        if (flyEl.parentNode) flyEl.parentNode.removeChild(flyEl);
+      }
+    };
+
+    const rid = requestAnimationFrame(step);
+    state.mailboxFlyRafs.push(rid);
+  }
+
   function handleCollectMailbox() {
     if (state.isCollectingMailbox) return;
     state.isCollectingMailbox = true;
-    vibrateSafe(15);
+    state.mailboxNeedsRerender = false;
 
+    if (window.YugenSound && typeof window.YugenSound.playMailboxOpenSound === 'function') {
+      window.YugenSound.playMailboxOpenSound();
+    }
+    vibrateSafe([18, 28, 12]);
+
+    const stage = document.getElementById('mailboxStage');
     const card = document.getElementById('mailboxCard');
-    if (card) card.classList.add('is-collecting');
+    const envList = document.getElementById('envelopesList');
 
     const reducedMotion = typeof window.matchMedia === 'function'
       && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-    const delayMs = reducedMotion ? 80 : 700;
 
-    state.mailboxCollectTimer = setTimeout(() => {
-      state.mailboxCollectTimer = null;
-      state.isCollectingMailbox = false;
-      state.debugForceMailbox = false;
+    if (reducedMotion || !stage || !card || !envList || state.dailyTracks.length === 0) {
+      if (card) card.classList.add('is-retiring');
+      scheduleMailboxTimer(() => {
+        const dk = state.deliveryDateKey || getDeliveryDateKeyNow();
+        state.mailboxCollectedDate = dk;
+        saveMailboxCollectedDate(dk);
+        state.debugForceMailbox = false;
+        state.isCollectingMailbox = false;
+        renderEnvelopes();
+        renderBonusEnvelopeSection();
+      }, reducedMotion ? 220 : 120);
+      return;
+    }
+
+    // 0〜200ms：ポスト「ガタン」振動＋フタ開放＋投函口発光＋赤い旗
+    card.classList.add('is-opening');
+
+    // 裏側で実カード3通をレイアウト確定させた状態で待機配置（座標を正確に取得するため）
+    envList.classList.remove('is-hidden');
+    envList.classList.add('is-mailbox-landing');
+    envList.innerHTML = state.dailyTracks.map((t, idx) =>
+      buildEnvelopeCardHtml(t, { awaitingLand: true, idx })
+    ).join('');
+
+    const prevLayer = document.getElementById('mailboxFlyLayer');
+    if (prevLayer && prevLayer.parentNode) prevLayer.parentNode.removeChild(prevLayer);
+    const flyLayer = document.createElement('div');
+    flyLayer.id = 'mailboxFlyLayer';
+    flyLayer.className = 'mailbox-fly-layer';
+    flyLayer.setAttribute('aria-hidden', 'true');
+    document.body.appendChild(flyLayer);
+
+    const slotEl = document.getElementById('mailboxSlotOrigin');
+    const fallbackOrigin = slotEl
+      ? slotEl.getBoundingClientRect()
+      : card.getBoundingClientRect();
+
+    // 200ms / 410ms / 620ms（約210ms間隔）でメイン→サブ→スパイスの3通が順に飛び出す
+    const launchTimes = [200, 410, 620];
+    state.dailyTracks.forEach((track, idx) => {
+      const delay = launchTimes[idx] != null ? launchTimes[idx] : (200 + idx * 210);
+      scheduleMailboxTimer(() => {
+        if (!state.isCollectingMailbox) return;
+        launchFlyingEnvelope(flyLayer, track, idx, fallbackOrigin);
+      }, delay);
+    });
+
+    // 950ms：3通が出終わった後、ポスト本体を静かに縮小＆フェードアウト
+    scheduleMailboxTimer(() => {
+      if (!state.isCollectingMailbox) return;
+      stage.style.height = stage.offsetHeight + 'px';
+      card.classList.add('is-retiring');
+    }, 950);
+
+    // 1060ms：3通目の着地完了直後にポスト領域を滑らかに閉じて3通へスペースを譲る
+    scheduleMailboxTimer(() => {
+      if (!state.isCollectingMailbox) return;
+      stage.classList.add('is-collapsing');
+      stage.style.height = '0px';
+      stage.style.marginTop = '0px';
+      stage.style.marginBottom = '0px';
+    }, 1060);
+
+    // 1440ms：完了・永続化・一時DOMとスタイルの完全クリーンアップ
+    scheduleMailboxTimer(() => {
       const dk = state.deliveryDateKey || getDeliveryDateKeyNow();
       state.mailboxCollectedDate = dk;
       saveMailboxCollectedDate(dk);
-      state.mailboxJustCollected = true;
-      renderEnvelopes();
+      state.debugForceMailbox = false;
+      state.isCollectingMailbox = false;
+      state.mailboxFlyRafs = [];
+
+      if (flyLayer.parentNode) flyLayer.parentNode.removeChild(flyLayer);
+
+      stage.classList.add('is-hidden');
+      stage.classList.remove('is-collapsing');
+      stage.style.height = '';
+      stage.style.marginTop = '';
+      stage.style.marginBottom = '';
+      stage.innerHTML = '';
+
+      envList.classList.remove('is-mailbox-landing');
+      envList.querySelectorAll('.envelope-wrapper').forEach((el) => {
+        el.classList.remove('is-awaiting-land', 'is-just-landed');
+      });
+
+      if (state.mailboxNeedsRerender) {
+        state.mailboxNeedsRerender = false;
+        renderEnvelopes();
+      }
       renderBonusEnvelopeSection();
-    }, delayMs);
+    }, 1440);
   }
 
   /* ---- Render Blind Home Envelopes (1-Tap Direct Open & Play) ---- */
@@ -2188,10 +2458,19 @@
     const mailboxEl = document.getElementById('mailboxStage');
     if (!container) return;
 
+    // 飛び出しアニメーション中はDOMを壊さず完了後に必要なら再描画する
+    if (state.isCollectingMailbox) {
+      state.mailboxNeedsRerender = true;
+      return;
+    }
+
     const collected = hasCollectedMailboxToday();
     if (!collected) {
       if (mailboxEl) {
-        mailboxEl.classList.remove('is-hidden');
+        mailboxEl.classList.remove('is-hidden', 'is-collapsing');
+        mailboxEl.style.height = '';
+        mailboxEl.style.marginTop = '';
+        mailboxEl.style.marginBottom = '';
         mailboxEl.innerHTML = `
           <div class="mailbox-card" id="mailboxCard" data-action="collect-mailbox" role="button" tabindex="0" aria-label="ポストから今夜の3通を受け取る">
             <div class="mailbox-visual">${buildMailboxSvg()}</div>
@@ -2216,49 +2495,9 @@
     const staggerIn = !!state.mailboxJustCollected;
     state.mailboxJustCollected = false;
 
-    container.innerHTML = state.dailyTracks.map((t, idx) => {
-      const isRevealed = !!state.revealedTracks[t.id];
-      const primaryTag = getPrimaryTag(t);
-      const silhouetteSvg = buildSilhouetteSvg(getEnvelopeSilhouetteBins(t), t.id);
-      const staggerCls = staggerIn ? ' is-stagger-in' : '';
-      const staggerStyle = staggerIn ? ` style="--stagger-delay:${idx * 90}ms"` : '';
-
-      return `
-        <div class="envelope-wrapper${staggerCls}"${staggerStyle} id="env-${esc(t.id)}" data-track-id="${esc(t.id)}">
-          <div class="envelope-stage" data-action="open-blind-envelope" data-id="${esc(t.id)}">
-            <div class="env-back"></div>
-            <div class="env-inner-glow"></div>
-            <div class="env-rising-card" aria-hidden="true">
-              <div class="env-rising-head">
-                <span>${esc(t.icon)} ${esc(t.slot)}</span>
-                <span># ${esc(primaryTag)}</span>
-              </div>
-              <div class="env-rising-sil">${silhouetteSvg}</div>
-            </div>
-            <span class="cyber-status">${isRevealed ? 'REVEALED' : 'BLIND // 21:00 JST'}</span>
-
-            <div class="env-front">
-              <div class="env-blind-body">
-                <div class="env-silhouette">${silhouetteSvg}</div>
-                <div class="env-front-meta">
-                  <div style="min-width:0; flex:1;">
-                    <div class="env-slot-title">${esc(t.icon)} ${esc(t.slot)}｜${esc(t.slotSub)}</div>
-                    ${isRevealed
-                      ? `<div class="env-revealed-line">${esc(t.title)} / ${esc(t.artist)}</div>`
-                      : ''}
-                    <span class="env-tag-pill"># ${esc(primaryTag)}</span>
-                  </div>
-                  <span class="env-tap-hint">${isRevealed ? '手紙を開く' : '封印をタップして開く'}</span>
-                </div>
-              </div>
-            </div>
-
-            <div class="env-flap"></div>
-            <div class="env-seal">${esc(t.icon)}</div>
-          </div>
-        </div>
-      `;
-    }).join('');
+    container.innerHTML = state.dailyTracks.map((t, idx) =>
+      buildEnvelopeCardHtml(t, { staggerIn, idx })
+    ).join('');
   }
 
   function cancelEnvelopeOpening() {
@@ -4810,6 +5049,9 @@
       if (window.YugenSound && typeof window.YugenSound.stopRecordSpinSound === 'function') {
         window.YugenSound.stopRecordSpinSound();
       }
+      if (window.YugenSound && typeof window.YugenSound.stopMailboxSound === 'function') {
+        window.YugenSound.stopMailboxSound();
+      }
     }
   });
   window.addEventListener('blur', () => endHold({ triggerBurst: false }));
@@ -5264,6 +5506,7 @@
     }
     if (action === 'debug-reroll') {
       if (!isDebugMode) return;
+      cancelMailboxCollect();
       state.rerollNonce += 1;
       state.revealedTracks = {};
       refreshDailyRecommendations({ resetPlays: true, forceBonusRepick: true });

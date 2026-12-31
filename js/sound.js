@@ -3,11 +3,15 @@ window.YugenSound = (function () {
   let master = null;
   let openBoostBus = null;
   let stampBoostBus = null;
+  let mailboxBoostBus = null;
   let delayNode = null;
   let demoTimer = null;
   let kizamuSacred = true;
   let userInteracted = false;
   let activeSpinSession = null;
+  let activeMailboxSources = [];
+  let activeMailboxNodes = [];
+  let activeMailboxTimers = [];
 
   // MP3効果音のプリロード（近未来テーマ用）
   const mp3Bank = {
@@ -91,6 +95,19 @@ window.YugenSound = (function () {
         stampBoostBus.connect(stampShaper);
         stampShaper.connect(stampLimiter);
         stampLimiter.connect(ctx.destination);
+
+        // ポスト開閉「ガチャッ！」＆紙スライド音専用リミッター経路（master/comp非経由・既存効果音とは完全独立）
+        const mailboxLimiter = ctx.createDynamicsCompressor();
+        mailboxLimiter.threshold.value = -3;
+        mailboxLimiter.knee.value = 4;
+        mailboxLimiter.ratio.value = 12;
+        mailboxLimiter.attack.value = 0.002;
+        mailboxLimiter.release.value = 0.06;
+
+        mailboxBoostBus = ctx.createGain();
+        mailboxBoostBus.gain.value = 1.45;
+        mailboxBoostBus.connect(mailboxLimiter);
+        mailboxLimiter.connect(ctx.destination);
       }
       if (ctx.state === 'suspended') {
         ctx.resume().catch(() => {});
@@ -640,6 +657,242 @@ window.YugenSound = (function () {
     }
   }
 
+  /* ---- ポスト開閉「ガチャッ！」＆3通スライド音（v26・既存バス/効果音とは独立） ---- */
+  function stopMailboxSound() {
+    activeMailboxTimers.forEach((tid) => clearTimeout(tid));
+    activeMailboxTimers = [];
+
+    activeMailboxSources.forEach((src) => {
+      try { src.stop(); } catch (_) {}
+      try { src.disconnect(); } catch (_) {}
+    });
+    activeMailboxSources = [];
+
+    activeMailboxNodes.forEach((node) => {
+      try { node.disconnect(); } catch (_) {}
+    });
+    activeMailboxNodes = [];
+  }
+
+  function trackMailboxAudio(sources, nodes, cleanupMs) {
+    const srcList = sources || [];
+    const nodeList = nodes || [];
+    srcList.forEach((s) => activeMailboxSources.push(s));
+    nodeList.forEach((n) => activeMailboxNodes.push(n));
+
+    const tid = setTimeout(() => {
+      activeMailboxTimers = activeMailboxTimers.filter((id) => id !== tid);
+      srcList.forEach((s) => {
+        try { s.disconnect(); } catch (_) {}
+        activeMailboxSources = activeMailboxSources.filter((x) => x !== s);
+      });
+      nodeList.forEach((n) => {
+        try { n.disconnect(); } catch (_) {}
+        activeMailboxNodes = activeMailboxNodes.filter((x) => x !== n);
+      });
+    }, Math.max(80, cleanupMs || 260));
+    activeMailboxTimers.push(tid);
+  }
+
+  function triggerMailboxOpenNodes(ac) {
+    if (!kizamuSacred || !ac) return;
+    const now = ac.currentTime;
+    const dest = mailboxBoostBus || master;
+    const sources = [];
+    const nodes = [];
+
+    // 1) 0-45ms「ガ」：硬めの中低域アタック（185Hz→82Hz）＋中域摩擦ノイズ（1150Hz帯域）
+    const thudOsc = ac.createOscillator();
+    const thudGain = ac.createGain();
+    thudOsc.type = 'triangle';
+    thudOsc.frequency.setValueAtTime(185, now);
+    thudOsc.frequency.exponentialRampToValueAtTime(82, now + 0.042);
+    thudGain.gain.setValueAtTime(0.001, now);
+    thudGain.gain.linearRampToValueAtTime(0.95, now + 0.003);
+    thudGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.046);
+    thudOsc.connect(thudGain);
+    thudGain.connect(dest);
+    thudOsc.start(now);
+    thudOsc.stop(now + 0.052);
+    sources.push(thudOsc);
+    nodes.push(thudGain);
+
+    try {
+      const fricDur = 0.044;
+      const fricLen = Math.max(1, Math.floor(ac.sampleRate * fricDur));
+      const fricBuf = ac.createBuffer(1, fricLen, ac.sampleRate);
+      const fricCh = fricBuf.getChannelData(0);
+      for (let i = 0; i < fricLen; i++) {
+        fricCh[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / fricLen, 1.5);
+      }
+      const fricSrc = ac.createBufferSource();
+      fricSrc.buffer = fricBuf;
+      const fricBp = ac.createBiquadFilter();
+      fricBp.type = 'bandpass';
+      fricBp.frequency.setValueAtTime(1150, now);
+      fricBp.Q.setValueAtTime(1.0, now);
+      const fricGain = ac.createGain();
+      fricGain.gain.setValueAtTime(0.001, now);
+      fricGain.gain.linearRampToValueAtTime(0.85, now + 0.003);
+      fricGain.gain.exponentialRampToValueAtTime(0.0001, now + fricDur);
+      fricSrc.connect(fricBp);
+      fricBp.connect(fricGain);
+      fricGain.connect(dest);
+      fricSrc.start(now);
+      fricSrc.stop(now + fricDur + 0.008);
+      sources.push(fricSrc);
+      nodes.push(fricBp, fricGain);
+    } catch (_) {}
+
+    // 2) 55-145ms「チャッ！」：フタ留め金の歯切れ良い2重クリック（2250Hz / 2950Hz 帯域ノイズ）
+    const clickSpecs = [
+      { offset: 0.055, dur: 0.050, freq: 2250, q: 1.35, gain: 1.05, pow: 2.2 },
+      { offset: 0.088, dur: 0.054, freq: 2950, q: 1.60, gain: 0.68, pow: 2.5 }
+    ];
+    clickSpecs.forEach((sp) => {
+      try {
+        const len = Math.max(1, Math.floor(ac.sampleRate * sp.dur));
+        const buf = ac.createBuffer(1, len, ac.sampleRate);
+        const ch = buf.getChannelData(0);
+        for (let i = 0; i < len; i++) {
+          ch[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / len, sp.pow);
+        }
+        const src = ac.createBufferSource();
+        src.buffer = buf;
+        const bp = ac.createBiquadFilter();
+        bp.type = 'bandpass';
+        bp.frequency.setValueAtTime(sp.freq, now + sp.offset);
+        bp.Q.setValueAtTime(sp.q, now + sp.offset);
+        const g = ac.createGain();
+        g.gain.setValueAtTime(0.001, now + sp.offset);
+        g.gain.linearRampToValueAtTime(sp.gain, now + sp.offset + 0.0025);
+        g.gain.exponentialRampToValueAtTime(0.0001, now + sp.offset + sp.dur);
+        src.connect(bp);
+        bp.connect(g);
+        g.connect(dest);
+        src.start(now + sp.offset);
+        src.stop(now + sp.offset + sp.dur + 0.008);
+        sources.push(src);
+        nodes.push(bp, g);
+      } catch (_) {}
+    });
+
+    // 金具の短い硬質ボディ（音程感のない24ms帯域ノイズ・1650Hz）
+    try {
+      const latchOff = 0.056;
+      const latchDur = 0.024;
+      const latchLen = Math.max(1, Math.floor(ac.sampleRate * latchDur));
+      const latchBuf = ac.createBuffer(1, latchLen, ac.sampleRate);
+      const latchCh = latchBuf.getChannelData(0);
+      for (let i = 0; i < latchLen; i++) {
+        latchCh[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / latchLen, 2.0);
+      }
+      const latchSrc = ac.createBufferSource();
+      latchSrc.buffer = latchBuf;
+      const latchBp = ac.createBiquadFilter();
+      latchBp.type = 'bandpass';
+      latchBp.frequency.setValueAtTime(1650, now + latchOff);
+      latchBp.Q.setValueAtTime(2.2, now + latchOff);
+      const latchGain = ac.createGain();
+      latchGain.gain.setValueAtTime(0.001, now + latchOff);
+      latchGain.gain.linearRampToValueAtTime(0.55, now + latchOff + 0.002);
+      latchGain.gain.exponentialRampToValueAtTime(0.0001, now + latchOff + latchDur);
+      latchSrc.connect(latchBp);
+      latchBp.connect(latchGain);
+      latchGain.connect(dest);
+      latchSrc.start(now + latchOff);
+      latchSrc.stop(now + latchOff + latchDur + 0.006);
+      sources.push(latchSrc);
+      nodes.push(latchBp, latchGain);
+    } catch (_) {}
+
+    trackMailboxAudio(sources, nodes, 240);
+  }
+
+  function playMailboxOpenSound() {
+    userInteracted = true;
+    stopMailboxSound();
+    if (!kizamuSacred) return;
+    const ac = ensureCtx();
+    if (!ac) return;
+
+    if (ac.state === 'suspended') {
+      ac.resume().then(() => triggerMailboxOpenNodes(ac)).catch(() => {});
+    } else {
+      triggerMailboxOpenNodes(ac);
+    }
+  }
+
+  function triggerMailFlyNodes(ac, index) {
+    if (!kizamuSacred || !ac) return;
+    const now = ac.currentTime;
+    const dest = mailboxBoostBus || master;
+    const idx = Math.max(0, Math.min(2, Number(index) || 0));
+
+    // 1通ずつ微妙に帯域を変えて「シュッ」「サッ」「サッ」の気持ちよいリズムにする
+    const presets = [
+      { f0: 1650, f1: 2450, q: 1.05, dur: 0.115, gain: 0.52 },
+      { f0: 1950, f1: 2850, q: 1.10, dur: 0.105, gain: 0.48 },
+      { f0: 2250, f1: 3200, q: 1.15, dur: 0.105, gain: 0.50 }
+    ];
+    const p = presets[idx];
+    const sources = [];
+    const nodes = [];
+
+    try {
+      const len = Math.max(1, Math.floor(ac.sampleRate * p.dur));
+      const buf = ac.createBuffer(1, len, ac.sampleRate);
+      const ch = buf.getChannelData(0);
+      for (let i = 0; i < len; i++) {
+        const u = i / len;
+        const env = Math.sin(Math.pow(u, 0.65) * Math.PI);
+        ch[i] = (Math.random() * 2 - 1) * env;
+      }
+      const src = ac.createBufferSource();
+      src.buffer = buf;
+
+      const hp = ac.createBiquadFilter();
+      hp.type = 'highpass';
+      hp.frequency.setValueAtTime(850, now);
+
+      const bp = ac.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.setValueAtTime(p.f0, now);
+      bp.frequency.exponentialRampToValueAtTime(p.f1, now + p.dur * 0.85);
+      bp.Q.setValueAtTime(p.q, now);
+
+      const g = ac.createGain();
+      g.gain.setValueAtTime(0.001, now);
+      g.gain.linearRampToValueAtTime(p.gain, now + 0.018);
+      g.gain.exponentialRampToValueAtTime(0.0001, now + p.dur);
+
+      src.connect(hp);
+      hp.connect(bp);
+      bp.connect(g);
+      g.connect(dest);
+      src.start(now);
+      src.stop(now + p.dur + 0.01);
+
+      sources.push(src);
+      nodes.push(hp, bp, g);
+    } catch (_) {}
+
+    trackMailboxAudio(sources, nodes, Math.ceil((p.dur + 0.08) * 1000));
+  }
+
+  function playMailFlySound(index) {
+    userInteracted = true;
+    if (!kizamuSacred) return;
+    const ac = ensureCtx();
+    if (!ac) return;
+
+    if (ac.state === 'suspended') {
+      ac.resume().then(() => triggerMailFlyNodes(ac, index)).catch(() => {});
+    } else {
+      triggerMailFlyNodes(ac, index);
+    }
+  }
+
   function startDemoLoop() {
     userInteracted = true;
     stopDemoLoop();
@@ -678,6 +931,9 @@ window.YugenSound = (function () {
     playRecordSpinStart,
     playStampTensionCue,
     playStampSound,
+    playMailboxOpenSound,
+    playMailFlySound,
+    stopMailboxSound,
     resumeCtx() {
       const ac = ensureCtx();
       if (ac && ac.state === 'suspended') {
@@ -688,7 +944,10 @@ window.YugenSound = (function () {
     stopDemoLoop,
     setKizamuSacred(flag) {
       kizamuSacred = !!flag;
-      if (!kizamuSacred) stopRecordSpinSound();
+      if (!kizamuSacred) {
+        stopRecordSpinSound();
+        stopMailboxSound();
+      }
     },
     isKizamuSacred() { return kizamuSacred; }
   };

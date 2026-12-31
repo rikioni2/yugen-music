@@ -3931,12 +3931,18 @@ body.theme-futuristic .media-stage-wrap.is-pixel-mode {
 }
 .header-guide-btn:active { transform: scale(0.92); }
 
-/* 1日1回「ポストから受け取る」投函リチュアル */
+/* 1日1回「ポストから受け取る」投函リチュアル（v26：投函口から3通飛び出し→実カード着地） */
 .mailbox-stage {
   margin: 4px 0 6px;
+  overflow: hidden;
+  transition: height 0.34s cubic-bezier(0.22, 1, 0.36, 1), margin 0.34s ease, opacity 0.28s ease;
 }
 .mailbox-stage.is-hidden {
   display: none;
+}
+.mailbox-stage.is-collapsing {
+  opacity: 0;
+  pointer-events: none;
 }
 .envelopes-list.is-hidden {
   display: none;
@@ -3951,10 +3957,18 @@ body.theme-futuristic .media-stage-wrap.is-pixel-mode {
   background: linear-gradient(160deg, var(--surface) 0%, var(--surface-2) 100%);
   box-shadow: var(--shadow);
   cursor: pointer;
-  transition: transform 0.28s ease, opacity 0.35s ease;
+  transition: transform 0.32s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.32s ease;
 }
 .mailbox-card:active {
   transform: scale(0.985);
+}
+.mailbox-card.is-opening {
+  pointer-events: none;
+}
+.mailbox-card.is-retiring {
+  opacity: 0;
+  transform: translateY(-8px) scale(0.91);
+  pointer-events: none;
 }
 body.theme-futuristic .mailbox-card {
   border-color: rgba(34, 211, 238, 0.38);
@@ -3966,8 +3980,8 @@ body.theme-cute .mailbox-card {
 }
 .mailbox-visual {
   position: relative;
-  width: 132px;
-  height: 112px;
+  width: 138px;
+  height: 116px;
   margin: 0 auto 12px;
 }
 .mailbox-svg {
@@ -3975,34 +3989,145 @@ body.theme-cute .mailbox-card {
   height: 100%;
   display: block;
   overflow: visible;
+  transform-origin: 66px 96px;
+}
+.mailbox-card.is-opening .mailbox-svg {
+  animation: mailboxRattle 0.22s cubic-bezier(0.36, 0.07, 0.19, 0.97) both;
+}
+@keyframes mailboxRattle {
+  0%   { transform: translate(0, 0) rotate(0deg); }
+  22%  { transform: translate(-2.5px, 1.5px) rotate(-2.4deg); }
+  48%  { transform: translate(2.5px, -1px) rotate(2.1deg); }
+  74%  { transform: translate(-1.5px, 0.8px) rotate(-1.2deg); }
+  100% { transform: translate(0, 0) rotate(0deg); }
 }
 .mailbox-flag {
   transform-origin: 95px 56px;
-  transition: transform 0.38s cubic-bezier(0.22, 1, 0.36, 1);
+  transition: transform 0.32s cubic-bezier(0.22, 1, 0.36, 1);
+}
+.mailbox-lid {
+  transform-origin: 52px 42px;
+  transition: transform 0.22s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.2s ease;
 }
 .mailbox-slot-glow {
-  opacity: 0.45;
-  transition: opacity 0.32s ease, transform 0.35s ease;
+  opacity: 0.38;
+  transform-origin: 52px 45px;
+  transition: opacity 0.22s ease, transform 0.26s ease;
 }
 .mailbox-peek-letter {
-  transition: transform 0.45s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.35s ease;
+  transition: transform 0.24s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.2s ease;
 }
-.mailbox-card.is-collecting .mailbox-flag {
-  transform: rotate(72deg);
+.mailbox-card.is-opening .mailbox-flag {
+  transform: rotate(74deg);
 }
-.mailbox-card.is-collecting .mailbox-slot-glow {
+.mailbox-card.is-opening .mailbox-lid {
+  transform: translateY(-7px) scaleY(0.35);
+}
+.mailbox-card.is-opening .mailbox-slot-glow {
   opacity: 1;
+  transform: scale(1.28);
 }
-.mailbox-card.is-collecting .mailbox-peek-letter {
-  transform: translateY(-16px) scale(1.06);
+.mailbox-card.is-opening .mailbox-peek-letter {
+  transform: translateY(-10px) scale(0.95);
+  opacity: 0;
 }
-.mailbox-card.is-collecting {
-  animation: mailboxExitFade 0.72s ease forwards;
+
+/* 投函口から飛び出して実カード位置へ着地する一時オーバーレイ層 */
+.mailbox-fly-layer {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 88;
+  overflow: hidden;
 }
-@keyframes mailboxExitFade {
-  0% { opacity: 1; transform: scale(1); }
-  55% { opacity: 1; transform: scale(1.015); }
-  100% { opacity: 0; transform: translateY(-8px) scale(0.97); }
+.mailbox-fly-envelope {
+  position: fixed;
+  top: 0;
+  left: 0;
+  border-radius: 20px;
+  background: var(--env-front);
+  border: 1px solid var(--border);
+  box-shadow: 0 18px 40px rgba(0, 0, 0, 0.26), 0 0 18px rgba(244, 213, 122, 0.28);
+  padding: 16px 18px;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  will-change: transform, opacity;
+  transform-origin: center center;
+  overflow: hidden;
+}
+body.theme-futuristic .mailbox-fly-envelope {
+  border-color: rgba(34, 211, 238, 0.55);
+  box-shadow: 0 18px 40px rgba(0, 0, 0, 0.55), 0 0 22px rgba(34, 211, 238, 0.32);
+}
+.mailbox-fly-flap {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 54%;
+  background: var(--env-flap);
+  clip-path: polygon(0 0, 100% 0, 50% 88%);
+  opacity: 0.72;
+  pointer-events: none;
+}
+.mailbox-fly-seal {
+  position: absolute;
+  top: 42%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  width: 44px;
+  height: 44px;
+  border-radius: 50%;
+  background: var(--seal-bg);
+  color: #fff;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 1.15rem;
+  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.22);
+}
+.mailbox-fly-foot {
+  position: relative;
+  z-index: 2;
+  margin-top: auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.mailbox-fly-slot {
+  font-size: 0.76rem;
+  font-weight: 800;
+  color: var(--text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.mailbox-fly-tag {
+  font-size: 0.66rem;
+  font-weight: 700;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--primary-soft);
+  color: var(--primary);
+  flex-shrink: 0;
+}
+
+/* 着地待機中の本物カード（レイアウトは確定したまま非表示） */
+.envelope-wrapper.is-awaiting-land {
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+}
+/* 着地瞬間の軽いバウンド（scale 1.03 → 1） */
+.envelope-wrapper.is-just-landed .envelope-stage {
+  animation: envelopeLandBounce 0.26s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+@keyframes envelopeLandBounce {
+  0%   { transform: scale(1.035); }
+  55%  { transform: scale(0.992); }
+  100% { transform: scale(1); }
 }
 
 .mailbox-kicker {
@@ -4193,10 +4318,14 @@ body.theme-futuristic .ob-next-btn {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .mailbox-card.is-collecting,
+  .mailbox-card.is-opening .mailbox-svg,
+  .envelope-wrapper.is-just-landed .envelope-stage,
   .envelope-wrapper.is-stagger-in {
     animation: none;
     opacity: 1;
     transform: none;
+  }
+  .mailbox-stage {
+    transition: opacity 0.2s ease;
   }
 }
