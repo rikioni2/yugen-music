@@ -4329,3 +4329,169 @@ body.theme-futuristic .ob-next-btn {
     transition: opacity 0.2s ease;
   }
 }
+
+/* =========================================================
+   v29: 2分後の原石落下演出 ＆ 刻印後の原石バッジ種明かし
+   ========================================================= */
+.minor-gem-drop-layer {
+  position: absolute;
+  top: 6px;
+  right: 12px;
+  bottom: 10px;
+  width: 34px;
+  pointer-events: none;
+  z-index: 4;
+  overflow: visible;
+}
+.minor-gem-crystal {
+  position: absolute;
+  top: 4px;
+  right: 2px;
+  width: 24px;
+  height: 24px;
+  filter: drop-shadow(0 0 8px rgba(125, 211, 252, 0.85)) drop-shadow(0 0 14px rgba(254, 240, 138, 0.55));
+  animation: minorGemFall 1.2s cubic-bezier(0.22, 0.9, 0.32, 1) forwards,
+             minorGemRestFade 5.4s ease 1.2s forwards;
+}
+.minor-gem-spark {
+  position: absolute;
+  bottom: 4px;
+  right: 0;
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  background: radial-gradient(circle, rgba(254, 249, 195, 0.92) 0%, rgba(125, 211, 252, 0.45) 45%, rgba(125, 211, 252, 0) 72%);
+  opacity: 0;
+  transform: scale(0.3);
+  animation: minorGemTwinkle 0.85s ease 1.12s forwards;
+}
+@keyframes minorGemFall {
+  0% {
+    opacity: 0;
+    transform: translateY(-10px) scale(0.7) rotate(-14deg);
+  }
+  18% {
+    opacity: 1;
+  }
+  84% {
+    opacity: 1;
+    transform: translateY(calc(var(--gem-drop-dist, 130px) + 3px)) scale(1.06) rotate(8deg);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(var(--gem-drop-dist, 130px)) scale(1) rotate(0deg);
+  }
+}
+@keyframes minorGemTwinkle {
+  0% { opacity: 0; transform: scale(0.35); }
+  35% { opacity: 1; transform: scale(1.18); }
+  100% { opacity: 0; transform: scale(1.55); }
+}
+@keyframes minorGemRestFade {
+  0%, 72% { opacity: 0.92; }
+  100% { opacity: 0; }
+}
+
+/* 刻印後・感性カード一覧・0タップ振り返りの種明かしバッジ */
+.reveal-tier-box {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 10px;
+  padding: 9px 12px;
+  border-radius: 12px;
+  font-size: 0.74rem;
+  line-height: 1.45;
+  text-align: left;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--text);
+}
+.reveal-tier-box.reveal-tier-minor {
+  background: linear-gradient(135deg, rgba(14, 34, 48, 0.92), rgba(20, 28, 46, 0.94));
+  border-color: rgba(125, 211, 252, 0.55);
+  color: #E0F7FF;
+  box-shadow: 0 4px 14px rgba(56, 189, 248, 0.16);
+}
+.reveal-tier-box.reveal-tier-hidden {
+  background: rgba(255, 255, 255, 0.06);
+  border-color: rgba(212, 175, 55, 0.32);
+  color: var(--text);
+}
+.reveal-tier-box.reveal-tier-famous {
+  background: rgba(255, 255, 255, 0.05);
+  border-color: var(--border);
+  color: var(--text-sub);
+}
+.reveal-gem-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 0.68rem;
+  font-weight: 800;
+  padding: 3px 8px;
+  border-radius: 999px;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.reveal-tier-minor .reveal-gem-pill {
+  background: rgba(125, 211, 252, 0.22);
+  color: #BAE6FD;
+  border: 1px solid rgba(186, 230, 253, 0.5);
+}
+.reveal-tier-hidden .reveal-gem-pill {
+  background: var(--primary-soft);
+  color: var(--primary);
+}
+.reveal-tier-famous .reveal-gem-pill {
+  background: var(--surface-2);
+  color: var(--text-sub);
+  border: 1px solid var(--border);
+}
+.reveal-tier-text {
+  font-size: 0.72rem;
+  font-weight: 600;
+  min-width: 0;
+}
+.card-reveal-row {
+  margin: 6px 0 8px;
+  padding: 6px 10px;
+  border-radius: 10px;
+  font-size: 0.7rem;
+}
+.ear-gem-stat {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 8px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  font-size: 0.71rem;
+  font-weight: 700;
+  background: rgba(125, 211, 252, 0.14);
+  color: #CFEFFF;
+  border: 1px solid rgba(125, 211, 252, 0.35);
+}
+body.theme-cute .reveal-tier-box.reveal-tier-hidden,
+body.theme-cute .reveal-tier-box.reveal-tier-famous {
+  background: #FFF6FA;
+  color: #4A2338;
+  border-color: rgba(196, 114, 149, 0.34);
+}
+body.theme-calm .reveal-tier-box.reveal-tier-hidden,
+body.theme-calm .reveal-tier-box.reveal-tier-famous {
+  background: var(--surface-2);
+  color: var(--text);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .minor-gem-crystal {
+    top: auto;
+    bottom: 6px;
+    animation: minorGemRestFade 4.5s ease forwards;
+  }
+  .minor-gem-spark {
+    animation: none;
+    opacity: 0;
+  }
+}

@@ -21,6 +21,77 @@
     creator: 'インディーズ投稿'
   };
 
+  const TIER_VALUES = ['famous', 'hidden_gem', 'minor'];
+
+  const PHASE_DEFS = {
+    intro: { key: 'intro', label: '導入期', desc: '王道・中堅・原石を1通ずつ' },
+    transition: { key: 'transition', label: '移行期', desc: '有名35%：中堅35%：原石・投稿30%' },
+    discovery: { key: 'discovery', label: '発掘期', desc: '有名25%：中堅35%：原石・投稿40%' }
+  };
+
+  // 移行期（3〜5枚）：期待比率 正確に 有名 35% : 中堅 35% : 原石・投稿 30%
+  const TRANSITION_TRIPLES = [
+    { w: 40, targets: ['famous', 'hidden_gem', 'minor_or_creator'] },
+    { w: 20, targets: ['famous', 'famous', 'hidden_gem'] },
+    { w: 10, targets: ['famous', 'hidden_gem', 'hidden_gem'] },
+    { w: 15, targets: ['famous', 'minor_or_creator', 'minor_or_creator'] },
+    { w: 10, targets: ['hidden_gem', 'hidden_gem', 'minor_or_creator'] },
+    { w: 5, targets: ['hidden_gem', 'minor_or_creator', 'minor_or_creator'] }
+  ];
+
+  // 発掘期（6枚以上）：期待比率 正確に 有名 25% : 中堅 35% : 原石・投稿 40%
+  const DISCOVERY_TRIPLES = [
+    { w: 45, targets: ['famous', 'hidden_gem', 'minor_or_creator'] },
+    { w: 15, targets: ['famous', 'hidden_gem', 'hidden_gem'] },
+    { w: 15, targets: ['famous', 'minor_or_creator', 'minor_or_creator'] },
+    { w: 20, targets: ['hidden_gem', 'minor_or_creator', 'minor_or_creator'] },
+    { w: 5, targets: ['hidden_gem', 'hidden_gem', 'minor_or_creator'] }
+  ];
+
+  function getDiscoveryPhase(cardCount) {
+    const n = Math.max(0, Number(cardCount) || 0);
+    if (n <= 2) return PHASE_DEFS.intro;
+    if (n <= 5) return PHASE_DEFS.transition;
+    return PHASE_DEFS.discovery;
+  }
+
+  function resolveTrackTier(raw, origin) {
+    if (raw && TIER_VALUES.includes(raw.tier)) return raw.tier;
+    if (origin === 'creator') return 'minor';
+    return origin === 'famous' ? 'famous' : 'hidden_gem';
+  }
+
+  function pickPhaseSlotTargets(phase, dateKey, rerollNonce) {
+    if (!phase || phase.key === 'intro') {
+      return ['famous', 'hidden_gem', 'minor_or_creator'];
+    }
+    const table = phase.key === 'transition' ? TRANSITION_TRIPLES : DISCOVERY_TRIPLES;
+    const rng = createRng(`yugen|${dateKey}|nonce:${rerollNonce}|phase:${phase.key}`);
+    const totalW = table.reduce((acc, item) => acc + item.w, 0);
+    let r = rng() * totalW;
+    for (let i = 0; i < table.length; i++) {
+      r -= table[i].w;
+      if (r <= 0) return table[i].targets.slice();
+    }
+    return table[0].targets.slice();
+  }
+
+  function matchesTargetTier(track, target) {
+    if (!track || !target) return false;
+    if (target === 'minor_or_creator') {
+      return track.tier === 'minor' || track.origin === 'creator';
+    }
+    return track.tier === target;
+  }
+
+  function isAdjacentTier(track, target) {
+    if (!track || !target) return false;
+    if (target === 'famous') return track.tier === 'hidden_gem';
+    if (target === 'minor_or_creator') return track.tier === 'hidden_gem';
+    // hidden_gem の隣接は famous / minor の両方
+    return track.tier === 'famous' || track.tier === 'minor' || track.origin === 'creator';
+  }
+
   const REGION_LABELS = {
     JP: '日本',
     US: 'アメリカ',
@@ -303,6 +374,14 @@
     const artistName = String(raw.artistName || raw.artist || 'Unknown Artist').trim().slice(0, 80) || 'Unknown Artist';
     const duration = Math.max(1, Math.min(7200, Math.round(Number(raw.duration) || 180)));
     const note = String(raw.note || '').trim().slice(0, 300);
+    const tier = resolveTrackTier(raw, origin);
+    const viewCount = (raw.viewCount != null && Number.isFinite(Number(raw.viewCount)))
+      ? Math.max(0, Math.floor(Number(raw.viewCount)))
+      : null;
+    const subscriberCount = (raw.subscriberCount != null && Number.isFinite(Number(raw.subscriberCount)))
+      ? Math.max(0, Math.floor(Number(raw.subscriberCount)))
+      : null;
+    const publishedAt = raw.publishedAt ? String(raw.publishedAt) : null;
 
     return {
       id,
@@ -319,6 +398,10 @@
       note,
       origin,
       originLabel: ORIGIN_LABELS[origin] || '世界の良曲',
+      tier,
+      viewCount,
+      subscriberCount,
+      publishedAt,
       region: raw.region ? String(raw.region).trim() : (origin === 'creator' ? 'JP' : ''),
       era: raw.era ? String(raw.era).trim() : (origin === 'creator' ? '2020s' : ''),
       silhouetteHint: raw.silhouetteHint || 'wave',
@@ -327,10 +410,10 @@
     };
   }
 
-  function mergeCandidatePool(catalogTracks, firestoreTracks) {
+  function mergeCandidatePool(catalogTracks, firestoreTracks, discoverTracks) {
     const byYoutubeId = new Map();
 
-    // 1) まずカタログ曲を追加
+    // 1) まずカタログ曲を追加（tier未付与は famous/hidden_gem に自動マッピング）
     (Array.isArray(catalogTracks) ? catalogTracks : []).forEach((item) => {
       const norm = normalizeTrack(item, 'global');
       if (!norm) return;
@@ -339,7 +422,22 @@
       }
     });
 
-    // 2) Firestore クリエイター曲を優先上書き（同一 youtubeId 重複排除）
+    // 2) /api/discover 動的発掘曲を統合（既存カタログ曲と一致した場合は再生数・登録者数・tierのみ補完）
+    (Array.isArray(discoverTracks) ? discoverTracks : []).forEach((item) => {
+      const norm = normalizeTrack(item, item && item.tier === 'famous' ? 'famous' : 'global');
+      if (!norm) return;
+      if (byYoutubeId.has(norm.youtubeId)) {
+        const prev = byYoutubeId.get(norm.youtubeId);
+        if (prev.viewCount == null && norm.viewCount != null) prev.viewCount = norm.viewCount;
+        if (prev.subscriberCount == null && norm.subscriberCount != null) prev.subscriberCount = norm.subscriberCount;
+        if (!prev.publishedAt && norm.publishedAt) prev.publishedAt = norm.publishedAt;
+        if (norm.tier) prev.tier = norm.tier;
+      } else {
+        byYoutubeId.set(norm.youtubeId, norm);
+      }
+    });
+
+    // 3) Firestore クリエイター曲を優先上書き（同一 youtubeId 重複排除）
     (Array.isArray(firestoreTracks) ? firestoreTracks : []).forEach((item) => {
       const norm = normalizeTrack(item, 'creator');
       if (!norm) return;
@@ -585,67 +683,48 @@
     return slice[0];
   }
 
-  function scoreForSlot(slotIdx, track, profile, chosenTracks, influenceMult, rng, hasCreatorPool, relaxedTier) {
+  function scoreForSlot(slotIdx, track, profile, chosenTracks, influenceMult, rng, hasCreatorPool, relaxedTier, targetTier, hasTargetCandidates) {
     const commonPenalty = computeCommonPenalties(track, profile, chosenTracks, relaxedTier);
     const aff = computeTagAffinity(track, profile);
     const jitter = rng() * 1.2;
     let score = jitter - commonPenalty;
     let reason = '';
 
+    // 案2：段階移行ターゲットティア一致ボーナス（枯渇時は隣接ティアへ穏やかにフォールバック）
+    if (targetTier) {
+      if (matchesTargetTier(track, targetTier)) {
+        score += 11.5;
+        if (targetTier === 'minor_or_creator' && track.origin === 'creator' && hasCreatorPool) {
+          score += track.boosted ? 4.2 : 2.6;
+        }
+      } else if (!hasTargetCandidates && isAdjacentTier(track, targetTier)) {
+        score += 5.5;
+      } else {
+        score -= 4.0;
+      }
+    }
+
+    // ※聞く前のネタバレ防止のため、recommendReason には「有名・名曲・マイナー・原石」等を一切含めない
     if (slotIdx === 0) {
-      // メイン枠（共鳴枠）：好み一致重視・全origin対象（初回は王道名曲を優遇）
+      // メイン枠（共鳴枠）：好み一致重視
       if (profile && profile.hasPreferences) {
         score += aff.sum * 2.4 * influenceMult;
-        if (track.origin === 'famous') score += 2.2;
-        else if (track.origin === 'creator' && track.boosted) score += 1.8;
-        else if (track.origin === 'global') score += 1.2;
-
-        if (aff.bestTag) {
-          if (track.origin === 'famous') {
-            reason = `あなたの好きな「${aff.bestTag}」に共鳴する名曲`;
-          } else if (track.origin === 'creator') {
-            reason = `あなたの好きな「${aff.bestTag}」に響くクリエイター登録曲`;
-          } else {
-            reason = `あなたの好きな「${aff.bestTag}」に共鳴する世界の良曲`;
-          }
-        } else {
-          reason = track.origin === 'famous'
-            ? '今夜の軸に選んだ名曲セレクト'
-            : '感性に響く今夜のメインセレクト';
-        }
+        if (track.origin === 'creator' && track.boosted) score += 1.6;
+        reason = aff.bestTag
+          ? `あなたの好きな「${aff.bestTag}」に共鳴する一曲`
+          : '今夜の軸に選んだメインセレクト';
       } else {
-        // 初回（カード0枚）は名曲を気持ちよく入り口へ
-        if (track.origin === 'famous') score += 7.0;
-        else if (track.origin === 'global') score += 2.0;
-        else score += 1.5;
-        reason = '今夜の入り口に選んだ王道セレクト';
+        reason = '今夜の入り口に選んだ一曲';
       }
     } else if (slotIdx === 1) {
-      // サブ枠（発掘枠）：マイナーなクリエイター曲または世界の隠れた良曲を優先
-      if (track.origin === 'creator') {
-        score += hasCreatorPool ? 9.5 : 7.0;
-        if (track.boosted) score += 3.8;
-      } else if (track.origin === 'global') {
-        score += 5.2;
-      } else {
-        score -= 4.5;
-      }
-
+      // サブ枠（拡張枠）：好みの輪郭を広げるセレクト
       if (profile && profile.hasPreferences) {
         score += Math.min(8, aff.sum * 1.5) * influenceMult;
       }
-
-      if (track.origin === 'creator') {
-        reason = track.boosted
-          ? '注目のクリエイター登録曲からピックアップ'
-          : 'マイナーなクリエイター登録曲から発掘';
-      } else if (track.origin === 'global') {
-        reason = aff.bestTag
-          ? `「${aff.bestTag}」の感性から世界の良曲を発掘`
-          : '世界のまだ知らない良曲から発掘';
-      } else {
-        reason = '好みの輪郭を広げるサブセレクト';
-      }
+      if (track.origin === 'creator' && track.boosted) score += 2.2;
+      reason = aff.bestTag
+        ? `「${aff.bestTag}」の感性から輪郭を広げる一曲`
+        : '今夜の聴き方を広げるサブセレクト';
     } else {
       // スパイス枠（越境枠）：未開拓タグ・別地域・別年代を優先
       const trackTags = Array.isArray(track.tags) ? track.tags : [];
@@ -654,16 +733,13 @@
         : [];
 
       score += unexploredHits.length * 4.8;
-      if (track.region && track.region !== 'JP') score += 3.2;
-      if (profile && track.region && !profile.exploredRegions.has(track.region)) score += 2.6;
-      if (profile && track.era && !profile.exploredEras.has(track.era)) score += 1.6;
-      if (track.origin === 'global') score += 3.2;
-      else if (track.origin === 'creator') score += 2.4;
-      else score -= 1.5;
+      if (track.region && track.region !== 'JP') score += 2.8;
+      if (profile && track.region && !profile.exploredRegions.has(track.region)) score += 2.4;
+      if (profile && track.era && !profile.exploredEras.has(track.era)) score += 1.5;
 
       // 既知タグへの偏りすぎを軽く抑える
       if (profile && profile.hasPreferences && aff.sum > 0 && unexploredHits.length === 0) {
-        score -= 2.5;
+        score -= 2.2;
       }
 
       if (unexploredHits.length > 0) {
@@ -714,14 +790,27 @@
     const relaxedTier = filtered.relaxedTier;
     const hasCreatorPool = workingPool.some((t) => t.origin === 'creator' && !profile.recent14YtIds.has(t.youtubeId));
 
+    // 案2：カード枚数に応じた段階移行フェーズ＆ターゲットティア配分
+    const phase = getDiscoveryPhase(profile && profile.cardCount);
+    const slotTargets = pickPhaseSlotTargets(phase, dateKey, rerollNonce);
+    const tierCounts = {
+      famous: workingPool.filter((t) => t.tier === 'famous').length,
+      hidden_gem: workingPool.filter((t) => t.tier === 'hidden_gem').length,
+      minor: workingPool.filter((t) => t.tier === 'minor' && t.origin !== 'creator').length,
+      creator: workingPool.filter((t) => t.origin === 'creator').length
+    };
+
     const chosen = [];
     const slotScoredLists = [[], [], []];
 
     for (let slotIdx = 0; slotIdx < 3; slotIdx++) {
       const rng = createRng(`yugen|${dateKey}|nonce:${rerollNonce}|slot:${slotIdx}`);
-      const scored = workingPool
-        .filter((t) => !chosen.some((c) => c.youtubeId === t.youtubeId || c.id === t.id))
-        .map((t) => scoreForSlot(slotIdx, t, profile, chosen, influenceMult, rng, hasCreatorPool, relaxedTier));
+      const targetTier = slotTargets[slotIdx];
+      const remaining = workingPool.filter((t) => !chosen.some((c) => c.youtubeId === t.youtubeId || c.id === t.id));
+      const hasTargetCandidates = remaining.some((t) => matchesTargetTier(t, targetTier));
+      const scored = remaining.map((t) =>
+        scoreForSlot(slotIdx, t, profile, chosen, influenceMult, rng, hasCreatorPool, relaxedTier, targetTier, hasTargetCandidates)
+      );
 
       slotScoredLists[slotIdx] = scored.slice().sort((a, b) => b.score - a.score);
 
@@ -769,6 +858,13 @@
       tracks: chosen,
       fallbackCandidates,
       dislikeStats,
+      phaseMeta: {
+        key: phase.key,
+        label: phase.label,
+        desc: phase.desc,
+        targets: slotTargets,
+        tierCounts
+      },
       dateKey,
       rerollNonce
     };
@@ -906,10 +1002,12 @@
     MOOD_TAGS,
     ORIGIN_LABELS,
     SLOT_DEFS,
+    PHASE_DEFS,
     MAX_DURATION_SEC,
     MIN_RECOMMENDED_DURATION_SEC,
     isWithinDurationLimit,
     getDeliveryDateKey,
+    getDiscoveryPhase,
     buildPreferenceProfile,
     mergeCandidatePool,
     pickDailyThree,

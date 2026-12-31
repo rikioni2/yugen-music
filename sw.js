@@ -1,4 +1,4 @@
-const CACHE_NAME = 'yugen-music-v28';
+const CACHE_NAME = 'yugen-music-v29';
 const ASSETS = [
   '/',
   '/index.html',
@@ -41,9 +41,10 @@ function shouldBypassCache(requestUrl) {
     return true;
   }
 
-  // Firebase Auth reserved handler paths & non-http(s) schemes
+  // Firebase Auth reserved handler paths, /api/* endpoints & non-http(s) schemes
   if (url.protocol !== 'http:' && url.protocol !== 'https:') return true;
   if (url.pathname.startsWith('/__/')) return true;
+  if (url.pathname.startsWith('/api/')) return true;
 
   // Exclude external API / Firebase / YouTube hosts
   const host = url.hostname.toLowerCase();

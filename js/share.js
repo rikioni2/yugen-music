@@ -238,6 +238,18 @@
     ctx.restore();
   }
 
+  function formatApproxViews(n) {
+    const v = Number(n);
+    if (!Number.isFinite(v) || v <= 0) return '';
+    if (v >= 100000000) return `約${(v / 100000000).toFixed(1).replace(/\.0$/, '')}億`;
+    if (v >= 10000) {
+      const man = v / 10000;
+      return `約${man >= 100 ? Math.round(man) : man.toFixed(1).replace(/\.0$/, '')}万`;
+    }
+    const rounded = v >= 1000 ? Math.round(v / 100) * 100 : Math.round(v / 10) * 10;
+    return `約${rounded.toLocaleString('ja-JP')}`;
+  }
+
   function formatJstStampDate(card) {
     if (card && typeof card.createdAtMs === 'number' && card.createdAtMs > 0) {
       const d = new Date(card.createdAtMs + 9 * 3600 * 1000);
@@ -533,6 +545,33 @@
     ctx.fillStyle = palette.accent;
     ctx.font = `900 44px ${FONT_SANS}`;
     ctx.fillText(`${totalTaps} taps`, 340, statsY + 52);
+
+    // 原石発掘（minorティア）の上品なバッジをスタンプ印影と重ならない左下帯へ描画
+    const revealMeta = opts.revealMeta || null;
+    if (revealMeta && revealMeta.tier === 'minor') {
+      const viewsLabel = revealMeta.viewCount ? formatApproxViews(revealMeta.viewCount) : '';
+      const gemText = viewsLabel
+        ? `◆ 原石発掘  ・  再生 ${viewsLabel}回`
+        : '◆ 原石発掘';
+      ctx.font = `800 21px ${FONT_SANS}`;
+      const gw = Math.min(600, ctx.measureText(gemText).width + 38);
+      const gh = 40;
+      const gx = 96;
+      const gy = Math.min(HEIGHT - 198, statsY + 74);
+
+      drawRoundedRect(ctx, gx, gy, gw, gh, 20);
+      ctx.fillStyle = 'rgba(125, 211, 252, 0.14)';
+      ctx.fill();
+      ctx.lineWidth = 1.6;
+      ctx.strokeStyle = 'rgba(186, 230, 253, 0.65)';
+      ctx.stroke();
+
+      ctx.fillStyle = '#E0F7FF';
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(gemText, gx + 19, gy + gh / 2 + 1);
+      ctx.textBaseline = 'alphabetic';
+    }
 
     // 右下に傾けたスタンプ印影
     drawStampSeal(ctx, WIDTH - 210, Math.min(HEIGHT - 220, statsY + 30), 102, palette.stampInk, palette.slotCode);

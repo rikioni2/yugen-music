@@ -2,7 +2,7 @@
   const DB = window.YugenDB;
   const REC = window.YugenRecommender;
   const SHARE = window.YugenShare;
-  const APP_VERSION = 'v28';
+  const APP_VERSION = 'v29';
   const MAX_BOOST = (DB && DB.MAX_BOOST) || 20;
   const MAX_TAGS = (DB && DB.MAX_TAGS) || 3;
   const MAX_TAPS = 1000; // firestore.rules の taps.size() <= 1000 制約と完全一致
@@ -12,6 +12,9 @@
   const PWA_BANNER_DISMISSED_KEY = 'yugen_pwa_banner_dismissed';
   const MAILBOX_COLLECTED_KEY = 'yugen_mailbox_collected_date_v1';
   const ONBOARDING_DONE_KEY = 'yugen_onboarding_done_v1';
+  const DISCOVER_CACHE_KEY = 'yugen_discover_cache_v1';
+  const REVEAL_META_STORAGE_KEY = 'yugen_track_reveal_meta_v1';
+  const MINOR_GEM_DROP_SEC = 120; // 再生開始2:00到達で原石落下演出（minorのみ・1曲1回）
   const SEED_TAGS_STORAGE_KEY = 'yugen_seed_tags';
   const FAILED_TRACKS_STORAGE_KEY = 'yugen_failed_tracks_by_day';
   const TRACK_FEEDBACK_STORAGE_KEY = 'yugen_track_feedback_v1';
@@ -82,6 +85,198 @@
     try {
       localStorage.setItem(ONBOARDING_DONE_KEY, '1');
     } catch (_) {}
+  }
+
+  /* ---- /api/discover 日次キャッシュ ＆ 刻印後種明かしメタ（localStorage分離・Firestore非送信） ---- */
+  function loadDiscoverCacheForDate(dateKey) {
+    try {
+      const raw = localStorage.getItem(DISCOVER_CACHE_KEY);
+      if (!raw) return null;
+      const parsed = JSON.parse(raw);
+      if (!parsed || parsed.dateKey !== dateKey || !Array.isArray(parsed.tracks)) return null;
+      return parsed;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  function saveDiscoverCacheForDate(dateKey, source, reason, tracks) {
+    try {
+      localStorage.setItem(DISCOVER_CACHE_KEY, JSON.stringify({
+        dateKey,
+        source: source || 'fallback',
+        reason: reason || '',
+        fetchedAt: Date.now(),
+        tracks: Array.isArray(tracks) ? tracks.slice(0, 60) : []
+      }));
+    } catch (_) {}
+  }
+
+  function loadRevealMetaMap() {
+    try {
+      const raw = localStorage.getItem(REVEAL_META_STORAGE_KEY);
+      if (!raw) return {};
+      const parsed = JSON.parse(raw);
+      return (parsed && typeof parsed === 'object') ? parsed : {};
+    } catch (_) {
+      return {};
+    }
+  }
+
+  function saveTrackRevealMeta(track) {
+    if (!track) return;
+    const ytKey = track.youtubeId ? String(track.youtubeId) : '';
+    const idKey = (track.id || track.trackId) ? String(track.id || track.trackId) : '';
+    if (!ytKey && !idKey) return;
+
+    const origin = (track.origin === 'famous' || track.origin === 'creator') ? track.origin : 'global';
+    const tier = (track.tier === 'famous' || track.tier === 'hidden_gem' || track.tier === 'minor')
+      ? track.tier
+      : (origin === 'creator' ? 'minor' : (origin === 'famous' ? 'famous' : 'hidden_gem'));
+
+    const entry = {
+      tier,
+      origin,
+      viewCount: (track.viewCount != null && Number.isFinite(Number(track.viewCount)))
+        ? Math.max(0, Math.floor(Number(track.viewCount)))
+        : null,
+      subscriberCount: (track.subscriberCount != null && Number.isFinite(Number(track.subscriberCount)))
+        ? Math.max(0, Math.floor(Number(track.subscriberCount)))
+        : null,
+      updatedAt: Date.now()
+    };
+
+    const map = state.revealMetaMap || loadRevealMetaMap();
+    if (ytKey) map['yt:' + ytKey] = entry;
+    if (idKey) map['id:' + idKey] = entry;
+
+    // 肥大化防止（最大300キー）
+    const keys = Object.keys(map);
+    if (keys.length > 300) {
+      keys
+        .sort((a, b) => (map[a]?.updatedAt || 0) - (map[b]?.updatedAt || 0))
+        .slice(0, keys.length - 260)
+        .forEach((k) => { delete map[k]; });
+    }
+    state.revealMetaMap = map;
+    try {
+      localStorage.setItem(REVEAL_META_STORAGE_KEY, JSON.stringify(map));
+    } catch (_) {}
+  }
+
+  function getTrackRevealMeta(item) {
+    if (!item) return null;
+    const ytKey = item.youtubeId ? String(item.youtubeId) : '';
+    const idKey = (item.trackId || item.id) ? String(item.trackId || item.id) : '';
+    const map = state.revealMetaMap || {};
+
+    const stored = (ytKey && map['yt:' + ytKey]) || (idKey && map['id:' + idKey]) || null;
+    if (stored) return stored;
+
+    // ライブプール（discover / creator / catalog）からフォールバック照合
+    const pools = [
+      state.discoverTracks || [],
+      state.firestorePublicTracks || [],
+      state.catalogTracks || []
+    ];
+    for (let p = 0; p < pools.length; p++) {
+      const found = pools[p].find((t) => t && ((ytKey && t.youtubeId === ytKey) || (idKey && t.id === idKey)));
+      if (found) {
+        const origin = (found.origin === 'famous' || found.origin === 'creator') ? found.origin : 'global';
+        const tier = (found.tier === 'famous' || found.tier === 'hidden_gem' || found.tier === 'minor')
+          ? found.tier
+          : (origin === 'creator' ? 'minor' : (origin === 'famous' ? 'famous' : 'hidden_gem'));
+        return {
+          tier,
+          origin,
+          viewCount: found.viewCount != null ? Number(found.viewCount) : null,
+          subscriberCount: found.subscriberCount != null ? Number(found.subscriberCount) : null
+        };
+      }
+    }
+
+    if (item.tier) {
+      return {
+        tier: item.tier,
+        origin: item.origin || 'global',
+        viewCount: item.viewCount != null ? Number(item.viewCount) : null,
+        subscriberCount: item.subscriberCount != null ? Number(item.subscriberCount) : null
+      };
+    }
+    return null;
+  }
+
+  function formatApproxCount(n) {
+    const v = Number(n);
+    if (!Number.isFinite(v) || v <= 0) return '';
+    if (v >= 100000000) return `約${(v / 100000000).toFixed(1).replace(/\.0$/, '')}億`;
+    if (v >= 10000) {
+      const man = v / 10000;
+      return `約${man >= 100 ? Math.round(man) : man.toFixed(1).replace(/\.0$/, '')}万`;
+    }
+    const rounded = v >= 1000 ? Math.round(v / 100) * 100 : Math.round(v / 10) * 10;
+    return `約${rounded.toLocaleString('ja-JP')}`;
+  }
+
+  function buildRevealBadgeHtml(item, isCardRow) {
+    const meta = getTrackRevealMeta(item);
+    if (!meta || !meta.tier) return '';
+    const rowCls = isCardRow ? ' card-reveal-row' : '';
+    const viewsTxt = meta.viewCount != null ? formatApproxCount(meta.viewCount) : '';
+    const subsTxt = meta.subscriberCount != null ? formatApproxCount(meta.subscriberCount) : '';
+
+    if (meta.tier === 'minor') {
+      let detail = 'まだ広く知られていない原石トラックでした';
+      if (viewsTxt && subsTxt) {
+        detail = `再生 ${viewsTxt}回・登録者 ${subsTxt}人の原石でした`;
+      } else if (viewsTxt) {
+        detail = `再生 ${viewsTxt}回の原石でした`;
+      } else if (meta.origin === 'creator') {
+        detail = 'クリエイター投稿の原石トラックでした';
+      }
+      return `
+        <div class="reveal-tier-box reveal-tier-minor${rowCls}">
+          <span class="reveal-gem-pill">◆ 原石発掘</span>
+          <span class="reveal-tier-text">${esc(detail)}</span>
+        </div>
+      `;
+    }
+
+    if (meta.tier === 'hidden_gem') {
+      const detail = viewsTxt ? `隠れた良曲（再生 ${viewsTxt}回）` : '隠れた良曲';
+      return `
+        <div class="reveal-tier-box reveal-tier-hidden${rowCls}">
+          <span class="reveal-gem-pill">✦ 隠れた良曲</span>
+          <span class="reveal-tier-text">${esc(detail)}</span>
+        </div>
+      `;
+    }
+
+    const famousDetail = viewsTxt ? `再生 ${viewsTxt}回の名曲` : '名曲';
+    return `
+      <div class="reveal-tier-box reveal-tier-famous${rowCls}">
+        <span class="reveal-gem-pill">♪ 名曲</span>
+        <span class="reveal-tier-text">${esc(famousDetail)}</span>
+      </div>
+    `;
+  }
+
+  function countDiscoveredMinorCards(realCards) {
+    if (!Array.isArray(realCards)) return 0;
+    const seen = new Set();
+    let count = 0;
+    realCards.forEach((c) => {
+      if (!c) return;
+      const meta = getTrackRevealMeta(c);
+      if (meta && meta.tier === 'minor') {
+        const k = c.youtubeId || c.trackId || c.id;
+        if (!seen.has(k)) {
+          seen.add(k);
+          count += 1;
+        }
+      }
+    });
+    return count;
   }
 
   function loadTrackFeedbackFromStorage() {
@@ -269,9 +464,14 @@
     influence: 'balanced',
     dailyTracks: JSON.parse(JSON.stringify(window.YUGEN_DATA.dailyTracks)),
     catalogTracks: [],
+    discoverTracks: [],
+    discoverStatus: 'idle',
+    discoverReason: '',
     firestorePublicTracks: [],
     mergedPoolCount: 0,
+    phaseMeta: null,
     dislikeStats: null,
+    revealMetaMap: loadRevealMetaMap(),
     fallbackCandidates: {},
     deliveryDateKey: getDeliveryDateKeyNow(),
     rerollNonce: 0,
@@ -371,6 +571,8 @@
       consumed: false,
       saved: false,
       isFinishingCard: false,
+      gemDropped: false,
+      gemDropCleanupTimer: null,
       timer: null,
       taps: [],
       undoStack: [],
@@ -1170,11 +1372,14 @@
       ? opts.projectedCount
       : (getRealSavedCards().length + 1);
     const masteryRank = getMasteryRank(projectedCount);
+    const revealMeta = getTrackRevealMeta(opts.track || card);
+    const revealBadgeHtml = buildRevealBadgeHtml(opts.track || card, false);
     state.activeStampShareOpts = {
       slot: tex.slot || 'メイン枠',
       isMidnight: !!tex.isMidnight,
       rank: masteryRank,
-      note: opts.note || card.note || ''
+      note: opts.note || card.note || '',
+      revealMeta
     };
     let diagHookText = '';
     if (projectedCount <= 4) {
@@ -1239,6 +1444,7 @@
         </div>
       </div>
       <div id="stampSaveStatus" class="stamp-save-status">${esc(initialStatusText)}</div>
+      ${revealBadgeHtml}
       ${diagHookHtml}
       ${endowmentHtml}
       <div class="overlay-actions">
@@ -1293,6 +1499,7 @@
     const originKey = (track.origin === 'famous' || track.origin === 'creator') ? track.origin : 'global';
     const originLabel = track.originLabel || (originKey === 'famous' ? '名曲' : (originKey === 'creator' ? 'インディーズ投稿' : '世界の良曲'));
     const noteText = String(track.note || '').trim();
+    const revealBadgeHtml = buildRevealBadgeHtml(track, false);
 
     body.innerHTML = `
       <div class="zero-tap-card">
@@ -1304,6 +1511,7 @@
         <div class="zero-tap-artist">${esc(artistName)}</div>
         <div class="zero-tap-tags">${tagsHtml}</div>
         ${noteText ? `<p class="zero-tap-note">${esc(noteText)}</p>` : ''}
+        ${revealBadgeHtml}
         <p class="zero-tap-guide">今回は刻みなしでした。次回の選曲への反映方法を選べます</p>
       </div>
       <div class="overlay-actions">
@@ -1508,13 +1716,21 @@
     }
     const creatorCount = state.firestorePublicTracks.length;
     const catCount = state.catalogTracks.length;
+    const discCount = state.discoverTracks.length;
+    const apiLabel = state.discoverStatus === 'youtube-api'
+      ? `API:youtube-api(${discCount})`
+      : `API:fallback${state.discoverReason ? '(' + state.discoverReason + ')' : ''}`;
+    const pm = state.phaseMeta;
+    const phaseInfo = pm
+      ? ` ｜ ${pm.label} [有名${pm.tierCounts.famous}/中堅${pm.tierCounts.hidden_gem}/原石${pm.tierCounts.minor}/投稿${pm.tierCounts.creator}]`
+      : '';
     const ds = state.dislikeStats;
     const dislikeInfo = (ds && ds.skippedTotal > 0)
       ? ` ｜ dislike除外 ${ds.skippedTotal}曲（本人${ds.exactExcluded}/同歌手${ds.sameArtistExcluded}/高類似${ds.highSimExcluded}）`
       : '';
     bar.classList.remove('is-hidden');
     bar.innerHTML = `
-      <span class="debug-rec-meta">配信日: ${esc(state.deliveryDateKey)} ｜ 候補 ${state.mergedPoolCount}曲（カタログ${catCount} / 投稿${creatorCount}）${esc(dislikeInfo)} ｜ #${state.rerollNonce}</span>
+      <span class="debug-rec-meta">配信日: ${esc(state.deliveryDateKey)} ｜ ${esc(apiLabel)}${esc(phaseInfo)} ｜ 候補 ${state.mergedPoolCount}曲（カタログ${catCount}/投稿${creatorCount}）${esc(dislikeInfo)} ｜ #${state.rerollNonce}</span>
       <div class="debug-rec-actions">
         <button type="button" class="debug-rec-btn" data-action="debug-reset-mailbox">📮 ポストに戻す</button>
         <button type="button" class="debug-rec-btn" data-action="replay-stamp-sound">🔊 押印音</button>
@@ -1529,7 +1745,7 @@
 
     const fallbackBase = JSON.parse(JSON.stringify(window.YUGEN_DATA.dailyTracks));
     const catalogPool = state.catalogTracks.length > 0 ? state.catalogTracks : fallbackBase;
-    const pool = REC.mergeCandidatePool(catalogPool, state.firestorePublicTracks);
+    const pool = REC.mergeCandidatePool(catalogPool, state.firestorePublicTracks, state.discoverTracks);
     state.mergedPoolCount = pool.length;
     if (pool.length === 0) return;
 
@@ -1560,6 +1776,7 @@
       }));
       state.fallbackCandidates = res.fallbackCandidates || {};
       state.dislikeStats = res.dislikeStats || null;
+      state.phaseMeta = res.phaseMeta || null;
       refreshBonusCandidate({ forceRepick: !!opts.forceBonusRepick });
       renderEnvelopes();
       renderBonusEnvelopeSection();
@@ -1578,7 +1795,7 @@
 
     const fallbackBase = JSON.parse(JSON.stringify(window.YUGEN_DATA.dailyTracks));
     const catalogPool = state.catalogTracks.length > 0 ? state.catalogTracks : fallbackBase;
-    const pool = REC.mergeCandidatePool(catalogPool, state.firestorePublicTracks);
+    const pool = REC.mergeCandidatePool(catalogPool, state.firestorePublicTracks, state.discoverTracks);
     if (pool.length === 0) return;
 
     const profile = REC.buildPreferenceProfile(state.savedCards, state.seedTags, pool, state.trackFeedback);
@@ -1800,6 +2017,40 @@
     }
   }
 
+  async function loadDiscoverTracks(dateKey) {
+    const dk = dateKey || state.deliveryDateKey || getDeliveryDateKeyNow();
+    const cached = loadDiscoverCacheForDate(dk);
+    if (cached && cached.source === 'youtube-api' && cached.tracks.length > 0) {
+      state.discoverTracks = cached.tracks;
+      state.discoverStatus = 'youtube-api';
+      state.discoverReason = 'cache';
+      return;
+    }
+
+    try {
+      const controller = typeof AbortController === 'function' ? new AbortController() : null;
+      const tid = controller ? setTimeout(() => controller.abort(), 7000) : null;
+      const res = await fetch(`/api/discover?bucket=${encodeURIComponent(dk + '-0')}`, controller ? { signal: controller.signal } : undefined);
+      if (tid) clearTimeout(tid);
+      if (!res.ok) throw new Error('HTTP ' + res.status);
+      const data = await res.json();
+      if (data && data.source === 'youtube-api' && Array.isArray(data.tracks) && data.tracks.length > 0) {
+        state.discoverTracks = data.tracks;
+        state.discoverStatus = 'youtube-api';
+        state.discoverReason = '';
+        saveDiscoverCacheForDate(dk, 'youtube-api', '', data.tracks);
+      } else {
+        state.discoverTracks = [];
+        state.discoverStatus = 'fallback';
+        state.discoverReason = (data && data.reason) ? String(data.reason) : 'empty';
+      }
+    } catch (err) {
+      state.discoverTracks = [];
+      state.discoverStatus = 'fallback';
+      state.discoverReason = 'offline_or_error';
+    }
+  }
+
   async function loadDailyTracksFromFirestore() {
     const tasks = [loadCatalogTracks()];
     if (DB && DB.isAvailable()) {
@@ -1814,7 +2065,27 @@
       );
     }
     await Promise.all(tasks);
+    // まずローカルカタログ＋Firestoreで即座に初期描画（API待ちで画面を止めない）
+    const cached = loadDiscoverCacheForDate(state.deliveryDateKey);
+    if (cached && cached.source === 'youtube-api' && cached.tracks.length > 0) {
+      state.discoverTracks = cached.tracks;
+      state.discoverStatus = 'youtube-api';
+      state.discoverReason = 'cache';
+    }
     refreshDailyRecommendations();
+
+    // 未キャッシュ時はバックグラウンドで /api/discover を取得し、安全に統合
+    if (!(cached && cached.source === 'youtube-api' && cached.tracks.length > 0)) {
+      loadDiscoverTracks(state.deliveryDateKey).then(() => {
+        const playerOpen = document.getElementById('playerModal')?.classList.contains('open');
+        const letterOpen = document.getElementById('letterModal')?.classList.contains('open');
+        if (!playerOpen && !letterOpen && !state.isOpeningEnvelope && !state.isSpinningRecord) {
+          refreshDailyRecommendations();
+        } else {
+          renderDebugRecBar();
+        }
+      });
+    }
   }
 
   async function loadCreatorData() {
@@ -2079,7 +2350,13 @@
       state.bonusState = loadBonusStateForDate(nextDateKey);
       state.bonusTrack = null;
       state.bonusFallbackCandidates = [];
+      state.discoverTracks = [];
+      state.discoverStatus = 'idle';
       refreshDailyRecommendations({ resetPlays: true, forceBonusRepick: true });
+      loadDiscoverTracks(nextDateKey).then(() => {
+        const playerOpen = document.getElementById('playerModal')?.classList.contains('open');
+        if (!playerOpen) refreshDailyRecommendations({ resetPlays: true, forceBonusRepick: true });
+      });
       showToast('21:00 JST — ポストに新しい3通の封筒が届きました！');
     }
   }
@@ -2633,16 +2910,14 @@
     const noteText = rawNote || 'クリエイターからのライナーノーツは未登録です。まずは音の手触りに耳を澄ませ、心が動いた瞬間を刻んでみてください。';
     const silSvg = buildSilhouetteSvg(getEnvelopeSilhouetteBins(track), 'letter-' + track.id);
 
-    const originKey = (track.origin === 'famous' || track.origin === 'creator') ? track.origin : 'global';
-    const originLabel = track.originLabel || (originKey === 'famous' ? '名曲' : (originKey === 'creator' ? 'インディーズ投稿' : '世界の良曲'));
+    // ※聞く前のネタバレ防止：手紙画面では tier / viewCount / subscriberCount / 名曲・原石ラベルを一切表示しない
     const durBadgeText = track.duration ? `⏱ 約 ${fmtTimePadded(track.duration)}` : '';
-    const originMetaHtml = `
+    const originMetaHtml = (durBadgeText || track.region) ? `
       <div class="letter-origin-row">
-        <span class="origin-badge origin-${originKey}">${esc(originLabel)}</span>
         ${durBadgeText ? `<span class="letter-duration-pill">${esc(durBadgeText)}</span>` : ''}
         ${track.region ? `<span class="letter-tag-pill">${esc(track.region)}${track.era ? ' / ' + esc(track.era) : ''}</span>` : ''}
       </div>
-    `;
+    ` : '';
     const reasonHtml = track.recommendReason
       ? `<div class="letter-reason-line">✦ ${esc(track.recommendReason)}</div>`
       : '';
@@ -3323,6 +3598,10 @@
     const tagsHtml = diag.topTags.length > 0
       ? `<div class="ear-tags-row"><span>よく反応するタグ：</span>${diag.topTags.map((t) => `<span class="ear-tag"># ${esc(t)}</span>`).join('')}</div>`
       : '';
+    const gemFoundCount = countDiscoveredMinorCards(realCards);
+    const gemStatHtml = gemFoundCount > 0
+      ? `<div class="ear-gem-stat">◆ 原石発掘：${gemFoundCount}曲</div>`
+      : '';
 
     let stageBadge = '';
     if (diag.count <= 4) {
@@ -3349,6 +3628,7 @@
       <div class="ear-mini-graph">${svgHtml}</div>
       <p class="ear-desc">${esc(diag.typeDesc)}</p>
       ${tagsHtml}
+      ${gemStatHtml}
       ${stabilityHtml}
       ${seedTagsHtml}
       ${feedbackHtml}
@@ -3587,6 +3867,7 @@
         genre: c.genre
       });
       const sourceLabel = c.source === 'cloud' ? ' ・ ☁ クラウド' : (c.source === 'local' ? ' ・ 端末保存' : '');
+      const revealRowHtml = isReal ? buildRevealBadgeHtml(c, true) : '';
       return `
         <article class="kansei-card ${tex.className} ${rankCardClass}">
           <div class="kansei-head">
@@ -3599,6 +3880,7 @@
               ${rankBadgeHtml}
             </div>
           </div>
+          ${revealRowHtml}
           <div class="kansei-svg-wrap" data-scrub-graph="1" data-bins="${c.bins.join(',')}" data-duration="${dur}">
             ${svgHtml}
             ${buildTimeTicksHtml(dur)}
@@ -4259,6 +4541,8 @@
     state.player.consumed = !!track.isPreview;
     state.player.saved = false;
     state.player.isFinishingCard = false;
+    clearMinorGemDrop();
+    state.player.gemDropped = false;
     state.player.taps = [];
     state.player.undoStack = [];
     state.player.density = new Array(DENSITY_BINS).fill(0);
@@ -4307,6 +4591,7 @@
           state.player.sec = Math.floor(state.ytPlayer.getCurrentTime() || 0);
           state.player.listenedSec += 0.5;
           checkPlayConsume();
+          checkMinorGemDrop();
           renderLiveDensity();
           updateUnmuteFallbackBtn();
         }
@@ -4314,12 +4599,70 @@
         state.player.sec += 0.5;
         state.player.listenedSec += 0.5;
         checkPlayConsume();
+        checkMinorGemDrop();
         renderLiveDensity();
         if (state.player.sec >= state.player.duration) {
           finishAndSaveCard();
         }
       }
     }, 500);
+  }
+
+  /* ---- 2:00（120秒）到達時の静かな「原石落下」演出（minorのみ・1曲1回・文字ネタバレ無し） ---- */
+  function clearMinorGemDrop() {
+    if (state.player.gemDropCleanupTimer) {
+      clearTimeout(state.player.gemDropCleanupTimer);
+      state.player.gemDropCleanupTimer = null;
+    }
+    const existing = document.getElementById('minorGemDropLayer');
+    if (existing && existing.parentNode) {
+      existing.parentNode.removeChild(existing);
+    }
+  }
+
+  function triggerMinorGemDrop() {
+    // YouTube iframe を絶対に覆わないよう、全モード共通で独立した #kizamuZone 右端へ落下させる
+    const hostEl = document.getElementById('kizamuZone');
+    if (!hostEl) return;
+    clearMinorGemDrop();
+
+    const dropDist = Math.max(72, Math.min(220, Math.round(hostEl.clientHeight - 40)));
+    const layer = document.createElement('div');
+    layer.id = 'minorGemDropLayer';
+    layer.className = 'minor-gem-drop-layer';
+    layer.setAttribute('aria-hidden', 'true');
+    layer.style.setProperty('--gem-drop-dist', dropDist + 'px');
+    layer.innerHTML = `
+      <div class="minor-gem-crystal">
+        <svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true">
+          <defs>
+            <linearGradient id="gemFacetGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+              <stop offset="0%" stop-color="#FFFFFF" />
+              <stop offset="45%" stop-color="#7DD3FC" />
+              <stop offset="100%" stop-color="#FDE047" />
+            </linearGradient>
+          </defs>
+          <polygon points="12,1 21,9 12,23 3,9" fill="url(#gemFacetGrad)" stroke="#E0F2FE" stroke-width="1.2" />
+          <polygon points="12,1 16,9 12,23 8,9" fill="rgba(255,255,255,0.42)" />
+        </svg>
+      </div>
+      <div class="minor-gem-spark"></div>
+    `;
+    hostEl.appendChild(layer);
+
+    state.player.gemDropCleanupTimer = setTimeout(() => {
+      state.player.gemDropCleanupTimer = null;
+      if (layer.parentNode) layer.parentNode.removeChild(layer);
+    }, 6800);
+  }
+
+  function checkMinorGemDrop() {
+    const t = state.player.track;
+    if (!t || t.isPreview || t.tier !== 'minor' || state.player.gemDropped) return;
+    if (state.player.sec >= MINOR_GEM_DROP_SEC) {
+      state.player.gemDropped = true;
+      triggerMinorGemDrop();
+    }
   }
 
   function checkPlayConsume() {
@@ -4670,6 +5013,7 @@
   // #stampModal が最前面で描画された後に背面プレイヤーだけを静かに閉じる
   function hidePlayerBehindStamp() {
     clearInterval(state.player.timer);
+    clearMinorGemDrop();
     state.player.playing = false;
     state.player.pendingAutoplay = false;
     state.player.pendingVideo = null;
@@ -4728,6 +5072,7 @@
     if (tapsCopy.length === 0) {
       state.player.isFinishingCard = true;
       state.player.saved = true;
+      saveTrackRevealMeta(t);
       openZeroTapFeedbackModal(t);
       requestAnimationFrame(() => {
         requestAnimationFrame(() => {
@@ -4739,6 +5084,7 @@
 
     state.player.isFinishingCard = true;
     state.player.saved = true;
+    saveTrackRevealMeta(t);
 
     // メモリ上で 60ビン密度と peakSec を即整合計算
     recomputeDensityFromTaps();
@@ -4770,6 +5116,7 @@
     openStampModal(optimisticCard, {
       slot: t.slot || '',
       note: t.note || '',
+      track: t,
       initialStatusText: '保存中…',
       projectedCount: getRealSavedCards().length + 1
     });
@@ -5539,7 +5886,8 @@
           slot: tex.slot || 'メイン枠',
           isMidnight: !!tex.isMidnight,
           rank,
-          note: (matchedCat && matchedCat.note) || ''
+          note: (matchedCat && matchedCat.note) || '',
+          revealMeta: getTrackRevealMeta(card)
         }, null, target);
       }
       return;
