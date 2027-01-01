@@ -2,9 +2,18 @@
   const DB = window.YugenDB;
   const REC = window.YugenRecommender;
   const SHARE = window.YugenShare;
-  const APP_VERSION = 'v35';
+  const APP_VERSION = 'v36';
   const MAX_BOOST = (DB && DB.MAX_BOOST) || 20;
   const MAX_TAGS = (DB && DB.MAX_TAGS) || 3;
+  // v36: 感性カード再会UI定数（1行調整可・Firestore / revealMeta非書込）
+  const HALL_OF_FAME_LIMIT = 5;
+  const STORAGE_KEY_HALL_OF_FAME = 'yugen_hall_of_fame_v1';
+  const STORAGE_KEY_CARD_LAST_VIEWED = 'yugen_card_last_viewed_v1';
+  // v36: クリエイター無料枠目安・B案消化型ブースト定数（試験運用中は非ブロック）
+  const FREE_PUBLIC_TRACK_LIMIT = 3;
+  const FREE_TOTAL_TRACK_LIMIT = 10;
+  const BOOST_REACH_TARGET_PER_SLOT = 20;
+  const ENFORCE_FREE_TRACK_LIMIT = false;
   const MAX_TAPS = 1000; // firestore.rules の taps.size() <= 1000 制約と完全一致
   const HOLD_THRESHOLD_MS = 250;
   const HOLD_TICK_MS = 250;
@@ -481,6 +490,117 @@
     } catch (_) {}
   }
 
+  /* ---- v36: 感性カード「殿堂入り」＆「最終閲覧日時」localStorage専用管理 ---- */
+  function loadHallOfFameFromStorage() {
+    try {
+      const raw = localStorage.getItem(STORAGE_KEY_HALL_OF_FAME);
+      if (!raw) return [];
+      const parsed = JSON.parse(raw);
+      if (!Array.isArray(parsed)) return [];
+      const unique = [];
+      parsed.forEach((k) => {
+        const s = String(k || '').trim();
+        if (s && !unique.includes(s)) unique.push(s);
+      });
+      return unique.slice(0, HALL_OF_FAME_LIMIT);
+    } catch (_) {
+      return [];
+    }
+  }
+
+  function saveHallOfFameToStorage(ids) {
+    try {
+      localStorage.setItem(STORAGE_KEY_HALL_OF_FAME, JSON.stringify((ids || []).slice(0, HALL_OF_FAME_LIMIT)));
+    } catch (_) {}
+  }
+
+  function loadCardLastViewedFromStorage() {
+    try {
+      const raw = localStorage.getItem(STORAGE_KEY_CARD_LAST_VIEWED);
+      if (!raw) return {};
+      const parsed = JSON.parse(raw);
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+      const out = {};
+      Object.keys(parsed).forEach((k) => {
+        const v = Number(parsed[k]);
+        if (Number.isFinite(v) && v > 0) out[k] = v;
+      });
+      return out;
+    } catch (_) {
+      return {};
+    }
+  }
+
+  function saveCardLastViewedToStorage(map) {
+    try {
+      const clean = map && typeof map === 'object' ? map : {};
+      const keys = Object.keys(clean);
+      if (keys.length > 500) {
+        keys
+          .sort((a, b) => (clean[a] || 0) - (clean[b] || 0))
+          .slice(0, keys.length - 450)
+          .forEach((k) => { delete clean[k]; });
+      }
+      localStorage.setItem(STORAGE_KEY_CARD_LAST_VIEWED, JSON.stringify(clean));
+    } catch (_) {}
+  }
+
+  function getCardStableKey(card) {
+    if (!card) return '';
+    if (card.id) return String(card.id);
+    if (card.youtubeId) return 'yt:' + String(card.youtubeId);
+    if (card.trackId) return 'tr:' + String(card.trackId);
+    return '';
+  }
+
+  function isCardInHallOfFame(cardOrKey) {
+    const key = typeof cardOrKey === 'string' ? cardOrKey : getCardStableKey(cardOrKey);
+    if (!key) return false;
+    return (state.hallOfFameIds || []).includes(key);
+  }
+
+  function recordCardLastViewed(cardOrKey) {
+    const key = typeof cardOrKey === 'string' ? cardOrKey : getCardStableKey(cardOrKey);
+    if (!key) return;
+    if (!state.cardLastViewedMap || typeof state.cardLastViewedMap !== 'object') {
+      state.cardLastViewedMap = loadCardLastViewedFromStorage();
+    }
+    state.cardLastViewedMap[key] = Date.now();
+    saveCardLastViewedToStorage(state.cardLastViewedMap);
+  }
+
+  function getCardLastViewedMs(card) {
+    const key = getCardStableKey(card);
+    if (!key || !state.cardLastViewedMap) return 0;
+    const v = Number(state.cardLastViewedMap[key]);
+    return Number.isFinite(v) && v > 0 ? v : 0;
+  }
+
+  function toggleCardHallOfFame(cardKey) {
+    if (!cardKey) return;
+    const list = Array.isArray(state.hallOfFameIds) ? state.hallOfFameIds.slice() : [];
+    const idx = list.indexOf(cardKey);
+    if (idx >= 0) {
+      list.splice(idx, 1);
+      state.hallOfFameIds = list;
+      saveHallOfFameToStorage(list);
+      showToast(`殿堂入りから外しました（${list.length} / ${HALL_OF_FAME_LIMIT}枚）`);
+    } else {
+      if (list.length >= HALL_OF_FAME_LIMIT) {
+        showToast(`殿堂入りは最大${HALL_OF_FAME_LIMIT}枚です。どれかを外してから追加してください。`);
+        return;
+      }
+      list.unshift(cardKey);
+      state.hallOfFameIds = list;
+      saveHallOfFameToStorage(list);
+      showToast(`★ 殿堂入りに登録しました（${list.length} / ${HALL_OF_FAME_LIMIT}枚）`);
+    }
+    renderSavedCards();
+    if (state.activeCardDetailKey) {
+      renderCardDetailModalBody(state.activeCardDetailKey);
+    }
+  }
+
   function getDeliveryDateKeyNow() {
     if (REC && typeof REC.getDeliveryDateKey === 'function') {
       return REC.getDeliveryDateKey();
@@ -581,6 +701,11 @@
     calendarYear: new Date(Date.now() + 9 * 3600 * 1000).getUTCFullYear(),
     calendarMonth: new Date(Date.now() + 9 * 3600 * 1000).getUTCMonth() + 1,
     selectedCalendarDateKey: null,
+    hallOfFameIds: loadHallOfFameFromStorage(),
+    cardLastViewedMap: loadCardLastViewedFromStorage(),
+    cardsFilter: 'all',
+    cardsSort: 'newest',
+    activeCardDetailKey: null,
     savedCards: DB ? DB.getLocalCards() : JSON.parse(JSON.stringify(window.YUGEN_DATA.initialSavedCards)),
     cardsLoading: false,
     user: null,
@@ -3896,6 +4021,358 @@
     `;
   }
 
+  /* ---- v36: Kansei Cards Reunion Helpers (Pickup / Filter / Sort / Detail Modal) ---- */
+  function hashSeedUnit(str) {
+    let h = 2166136261;
+    const s = String(str || '');
+    for (let i = 0; i < s.length; i++) {
+      h ^= s.charCodeAt(i);
+      h = Math.imul(h, 16777619);
+    }
+    return ((h >>> 0) % 100000) / 100000;
+  }
+
+  function getDeliveryDayStartMs(dateKey) {
+    const m = String(dateKey || '').match(/^(\d{4})-(\d{2})-(\d{2})$/);
+    if (!m) return Date.now() - 12 * 3600 * 1000;
+    return Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]), 12, 0, 0);
+  }
+
+  function getCardTimestampMs(card) {
+    if (!card) return 0;
+    if (typeof card.createdAtMs === 'number' && card.createdAtMs > 0) return card.createdAtMs;
+    const dk = getCardJstDateKey(card);
+    if (dk) {
+      const p = dk.split('-');
+      if (p.length === 3) {
+        return Date.UTC(Number(p[0]), Number(p[1]) - 1, Number(p[2]), 3, 0, 0);
+      }
+    }
+    return 0;
+  }
+
+  function getCardDaysAgo(card, refMs) {
+    const ts = getCardTimestampMs(card);
+    if (!ts) return 0;
+    const base = typeof refMs === 'number' && refMs > 0 ? refMs : Date.now();
+    return Math.max(0, Math.floor((base - ts) / 86400000));
+  }
+
+  function getCardTagsList(card) {
+    if (!card) return [];
+    const out = [];
+    const pushClean = (val) => {
+      const s = String(val || '').trim();
+      if (s && s !== 'Music' && !out.includes(s)) out.push(s);
+    };
+    if (Array.isArray(card.tags) && card.tags.length > 0) {
+      card.tags.forEach(pushClean);
+    }
+    if (Array.isArray(card.genres)) card.genres.forEach(pushClean);
+    if (Array.isArray(card.moods)) card.moods.forEach(pushClean);
+    if (out.length === 0 && card.genre) {
+      String(card.genre).split(/[\/・,、]/).forEach(pushClean);
+    }
+    return out;
+  }
+
+  function getCardIntensityScore(card) {
+    const taps = Math.max(0, Number(card && card.totalTaps) || 0);
+    const dur = Math.max(30, Number(card && card.duration) || 60);
+    const perMin = taps / (dur / 60);
+    return taps * 100 + perMin;
+  }
+
+  function isCardMinorGem(card) {
+    const meta = getTrackRevealMeta(card);
+    return !!(meta && meta.tier === 'minor');
+  }
+
+  function getQuietLikedFeedbackEntries() {
+    return (state.trackFeedback || []).filter((f) => f && f.sentiment === 'liked_quiet');
+  }
+
+  function isCardQuietLiked(card) {
+    if (!card) return false;
+    const yt = card.youtubeId ? String(card.youtubeId) : '';
+    const tid = (card.trackId || card.id) ? String(card.trackId || card.id) : '';
+    return getQuietLikedFeedbackEntries().some((f) => (
+      (yt && f.youtubeId && String(f.youtubeId) === yt)
+      || (tid && f.trackId && String(f.trackId) === tid)
+    ));
+  }
+
+  function getTopCardTags(realCards, limit) {
+    const counts = {};
+    (realCards || []).forEach((c) => {
+      getCardTagsList(c).forEach((tg) => {
+        counts[tg] = (counts[tg] || 0) + 1;
+      });
+    });
+    return Object.keys(counts)
+      .sort((a, b) => counts[b] - counts[a] || a.localeCompare(b, 'ja'))
+      .slice(0, limit || 4);
+  }
+
+  function pickTodayReunionCard(realCards) {
+    if (!Array.isArray(realCards) || realCards.length < 3) return null;
+    const dateKey = getDeliveryDateKeyNow();
+    const deliveryStartMs = getDeliveryDayStartMs(dateKey);
+
+    let latestKey = '';
+    let latestTs = -1;
+    realCards.forEach((c, idx) => {
+      const ts = getCardTimestampMs(c) || (realCards.length - idx);
+      if (ts > latestTs) {
+        latestTs = ts;
+        latestKey = getCardStableKey(c);
+      }
+    });
+
+    const pool = realCards.filter((c) => getCardStableKey(c) !== latestKey);
+    const candidates = pool.length > 0 ? pool : realCards;
+
+    const tapCounts = realCards.map((c) => Number(c.totalTaps) || 0).sort((a, b) => b - a);
+    const highTapThreshold = Math.max(10, tapCounts[Math.min(tapCounts.length - 1, Math.floor(tapCounts.length / 3))] || 10);
+
+    let best = null;
+    let bestScore = -Infinity;
+
+    candidates.forEach((c) => {
+      const key = getCardStableKey(c);
+      const daysAgo = getCardDaysAgo(c, deliveryStartMs + 12 * 3600 * 1000);
+      const lastViewed = getCardLastViewedMs(c);
+      const isMinor = isCardMinorGem(c);
+      const taps = Number(c.totalTaps) || 0;
+      const isHighIntensity = taps >= highTapThreshold;
+
+      let score = 0;
+      if (daysAgo >= 14) score += 32;
+      else if (daysAgo >= 7) score += 16;
+      else if (daysAgo >= 3) score += 7;
+
+      // 当日（deliveryStartMs以降）の閲覧では同日の再会ピックアップがブレないよう未閲覧と同帯に扱い、翌日以降に自然に更新
+      if (!lastViewed || lastViewed >= deliveryStartMs) {
+        score += 20;
+      } else {
+        const sinceViewDays = (deliveryStartMs - lastViewed) / 86400000;
+        if (sinceViewDays >= 7) score += 22;
+        else if (sinceViewDays >= 3) score += 15;
+        else score += 4;
+      }
+
+      if (isMinor) score += 16;
+      if (isHighIntensity) score += 12;
+
+      score += hashSeedUnit(`${dateKey}|reunion|${key}`) * 18;
+
+      if (score > bestScore) {
+        bestScore = score;
+        best = { card: c, daysAgo, lastViewed, isMinor, isHighIntensity };
+      }
+    });
+
+    if (!best) return null;
+
+    let reasonLabel = '✨ 今日の再会';
+    if (best.daysAgo >= 14) {
+      reasonLabel = `⏳ ${best.daysAgo}日前の記憶`;
+    } else if (best.isMinor) {
+      reasonLabel = '◆ 原石発掘の記憶';
+    } else if (best.daysAgo >= 2 && (!best.lastViewed || (deliveryStartMs - best.lastViewed) >= 3 * 86400000)) {
+      reasonLabel = '✨ 久々の再会';
+    } else if (best.isHighIntensity) {
+      reasonLabel = '🔥 熱量高めの1枚';
+    } else if (best.daysAgo >= 1) {
+      reasonLabel = `⏳ ${best.daysAgo}日前の記憶`;
+    }
+
+    return {
+      card: best.card,
+      reasonLabel
+    };
+  }
+
+  function findSavedCardByKey(cardKey) {
+    if (!cardKey) return null;
+    return (state.savedCards || []).find((c) => c && getCardStableKey(c) === String(cardKey)) || null;
+  }
+
+  function buildPeakYouTubeUrl(card) {
+    if (!card || !card.youtubeId) return null;
+    const ytId = String(card.youtubeId).trim();
+    if (!/^[A-Za-z0-9_-]{11}$/.test(ytId)) return null;
+    const peak = Number(card.peakSec);
+    if (!Number.isFinite(peak) || peak < 0) return null;
+    const startSec = Math.max(0, Math.floor(peak - 5));
+    return {
+      url: `https://www.youtube.com/watch?v=${encodeURIComponent(ytId)}&t=${startSec}s`,
+      peakSec: Math.floor(peak),
+      startSec
+    };
+  }
+
+  function renderCardDetailModalBody(cardKey) {
+    const body = document.getElementById('cardDetailModalBody');
+    if (!body) return;
+    const c = findSavedCardByKey(cardKey);
+    if (!c) return;
+
+    const dur = Math.max(1, Number(c.duration) || 60);
+    const ytUrl = `https://www.youtube.com/watch?v=${c.youtubeId}`;
+    const peakLink = buildPeakYouTubeUrl(c);
+    const tex = getCardTextureMeta(c);
+    const isReal = c.source !== 'sample';
+    const key = getCardStableKey(c);
+    const isHof = isCardInHallOfFame(key);
+    const hofCount = (state.hallOfFameIds || []).length;
+    const sourceLabel = c.source === 'cloud' ? '☁ クラウド保存' : (c.source === 'local' ? '端末保存' : 'サンプル');
+    const revealRowHtml = isReal ? buildRevealBadgeHtml(c, true) : '';
+    const tags = getCardTagsList(c);
+    const tagsHtml = tags.length > 0
+      ? `<div class="card-detail-tags">${tags.map((tg) => `<span class="card-detail-tag"># ${esc(tg)}</span>`).join('')}</div>`
+      : '';
+    const svgHtml = buildDensitySvg(c.bins, {
+      id: 'detail-' + c.id,
+      stroke: 'var(--accent)',
+      fillTop: 'var(--primary)',
+      fillBot: 'rgba(200, 138, 59, 0.04)',
+      showPeak: true,
+      peakLabel: `★ ${fmtTime(c.peakSec)} 最高潮`
+    });
+    const chipsHtml = buildPeakChipsHtml(c.bins, dur, {
+      youtubeId: c.youtubeId,
+      title: c.title,
+      artist: c.artist,
+      genre: c.genre
+    });
+
+    body.innerHTML = `
+      <div class="card-detail-top">
+        <span class="overlay-badge" style="margin-bottom:0;">✦ ${esc(tex.slot || '感性カード')}</span>
+        ${isReal ? `
+          <button type="button" class="hof-btn ${isHof ? 'is-active' : ''}" data-action="toggle-hall-of-fame" data-card-key="${esc(key)}" aria-pressed="${isHof ? 'true' : 'false'}">
+            ${isHof ? '★ 殿堂入り' : '☆ 殿堂入り'} <span class="hof-btn-count">${hofCount}/${HALL_OF_FAME_LIMIT}</span>
+          </button>
+        ` : ''}
+      </div>
+
+      <h3 class="card-detail-title">${esc(c.title)}</h3>
+      <div class="card-detail-meta">
+        ${esc(c.artist)} ・ ${esc(c.date)} ・ ${esc(sourceLabel)} ・ ✦ ${c.totalTaps}刻み
+      </div>
+      ${tagsHtml}
+      ${revealRowHtml}
+
+      <div class="kansei-svg-wrap" style="margin-top:10px;" data-scrub-graph="1" data-bins="${c.bins.join(',')}" data-duration="${dur}">
+        ${svgHtml}
+        ${buildTimeTicksHtml(dur)}
+      </div>
+
+      <div class="kansei-meta" style="margin-top:8px;">盛り上がりTOP3（アプリ内で2秒前から頭出し再生）：</div>
+      ${chipsHtml || '<div class="kansei-meta" style="margin-top:4px;">ピークデータなし</div>'}
+
+      ${peakLink ? `
+        <a class="btn-peak-relisten" href="${esc(peakLink.url)}" target="_blank" rel="noopener">
+          ▶ ピーク（${esc(fmtTime(peakLink.peakSec))}）付近をYouTubeで聴く ↗
+        </a>
+      ` : ''}
+
+      <div class="card-detail-actions">
+        <a class="btn-outline" href="${esc(ytUrl)}" target="_blank" rel="noopener">YouTubeで開く・保存</a>
+        <button type="button" class="btn-outline" data-action="copy-url" data-url="${esc(ytUrl)}">URLコピー</button>
+        <button type="button" class="btn-outline btn-share-mini" data-action="share-saved-card" data-card-id="${esc(c.id)}">🖼 シェア</button>
+      </div>
+      <div class="overlay-actions" style="margin-top:10px;">
+        <button type="button" class="btn-ghost-full" data-action="close-card-detail">閉じる</button>
+      </div>
+    `;
+  }
+
+  function openCardDetailModal(cardKey) {
+    const c = findSavedCardByKey(cardKey);
+    const modal = document.getElementById('cardDetailModal');
+    if (!c || !modal) return;
+
+    const key = getCardStableKey(c);
+    state.activeCardDetailKey = key;
+    if (c.source !== 'sample') {
+      recordCardLastViewed(key);
+    }
+
+    renderCardDetailModalBody(key);
+    modal.classList.add('open');
+    modal.setAttribute('aria-hidden', 'false');
+    pushOverlayHistory('card-detail');
+  }
+
+  function closeCardDetailModal(options) {
+    const opts = options || {};
+    state.activeCardDetailKey = null;
+    const modal = document.getElementById('cardDetailModal');
+    if (!modal) return;
+    const wasOpen = modal.classList.contains('open');
+    modal.classList.remove('open');
+    modal.setAttribute('aria-hidden', 'true');
+    if (wasOpen && !opts.fromPopState && !opts.skipHistoryPop && getOverlayHistoryState() === 'card-detail') {
+      popOverlayHistoryIfNeeded();
+    }
+    if (state.tab === 'cards' && state.cardsSort === 'stale') {
+      renderSavedCards();
+    }
+  }
+
+  function renderQuietLikedCardsHtml() {
+    const quietList = getQuietLikedFeedbackEntries();
+    if (quietList.length === 0) {
+      return `
+        <div class="empty-state-box">
+          「静かな好き」に記録された曲はまだありません。<br />
+          0タップで聴き終えた曲の振り返りから登録できます。
+          <div style="margin-top:10px;">
+            <button type="button" class="btn-outline" data-action="reset-cards-filter">絞り込みを解除</button>
+          </div>
+        </div>
+      `;
+    }
+
+    return quietList.map((f) => {
+      const fbKey = getTrackFeedbackKey(f);
+      const ytId = f.youtubeId || '';
+      const ytUrl = ytId ? `https://www.youtube.com/watch?v=${ytId}` : '';
+      const tags = Array.isArray(f.tags) && f.tags.length > 0 ? f.tags : [];
+      const tagsHtml = tags.length > 0
+        ? `<div class="quiet-like-tags">${tags.map((tg) => `<span class="quiet-like-tag"># ${esc(tg)}</span>`).join('')}</div>`
+        : '';
+      const revealHtml = buildRevealBadgeHtml(f, true);
+      const dateStr = f.updatedAt
+        ? (() => {
+            const d = new Date(Number(f.updatedAt) + 9 * 3600 * 1000);
+            return `${d.getUTCMonth() + 1}/${d.getUTCDate()}`;
+          })()
+        : '';
+
+      return `
+        <article class="kansei-card quiet-like-card">
+          <div class="kansei-head">
+            <div>
+              <span class="quiet-like-pill">♡ 静かな好き（0タップ振り返り）</span>
+              <h3 class="kansei-title" style="margin-top:4px;">${esc(f.title)}</h3>
+              <div class="kansei-meta">${esc(f.artistName || f.artist || 'Unknown Artist')}${dateStr ? ` ・ ${esc(dateStr)} 記録` : ''}</div>
+            </div>
+          </div>
+          ${tagsHtml}
+          ${revealHtml}
+          <div class="kansei-actions" style="margin-top:10px;">
+            ${ytUrl ? `<a class="btn-outline" href="${esc(ytUrl)}" target="_blank" rel="noopener">YouTubeで聴く</a>` : ''}
+            ${ytUrl ? `<button type="button" class="btn-outline" data-action="copy-url" data-url="${esc(ytUrl)}">URLコピー</button>` : ''}
+            <button type="button" class="btn-outline" data-action="remove-track-feedback" data-key="${esc(fbKey)}">記録を解除</button>
+          </div>
+        </article>
+      `;
+    }).join('');
+  }
+
   /* ---- Render Saved Kansei Cards ---- */
   function renderSavedCards() {
     const banner = document.getElementById('cardsAuthBanner');
@@ -3931,9 +4408,91 @@
     renderCardsInsights();
 
     const filterBar = document.getElementById('cardsDateFilterBar');
+    const toolbarRoot = document.getElementById('cardsToolbarRoot');
+    const reunionRoot = document.getElementById('cardsReunionRoot');
     const selectedDate = state.selectedCalendarDateKey;
     const allCards = state.savedCards || [];
-    const visibleCards = selectedDate
+    const realCards = getRealSavedCards();
+    const hofCount = (state.hallOfFameIds || []).length;
+    const topTags = getTopCardTags(realCards, 4);
+
+    if (state.cardsFilter.startsWith('tag:')) {
+      const targetTag = state.cardsFilter.slice(4);
+      const hasAny = realCards.some((c) => getCardTagsList(c).includes(targetTag));
+      if (!hasAny) state.cardsFilter = 'all';
+    }
+
+    // 1. 絞り込みチップ（横スクロール1行）＆ ソート軸
+    if (toolbarRoot) {
+      const quietCount = getQuietLikedFeedbackEntries().length;
+      const chips = [
+        { key: 'all', label: 'すべて' },
+        { key: 'hof', label: `★ 殿堂入り (${hofCount}/${HALL_OF_FAME_LIMIT})` },
+        { key: 'minor', label: '◆ 原石発掘' },
+        { key: 'quiet', label: quietCount > 0 ? `♡ 静かな好き (${quietCount})` : '♡ 静かな好き' }
+      ].concat(topTags.map((tg) => ({ key: 'tag:' + tg, label: `# ${tg}` })));
+
+      const chipsHtml = chips.map((ch) => `
+        <button type="button" class="cards-filter-chip ${state.cardsFilter === ch.key ? 'active' : ''}"
+          data-action="set-cards-filter" data-filter="${esc(ch.key)}">
+          ${esc(ch.label)}
+        </button>
+      `).join('');
+
+      const sortDisabled = state.cardsFilter === 'quiet' ? 'disabled' : '';
+      toolbarRoot.innerHTML = `
+        <div class="cards-toolbar">
+          <div class="cards-filter-scroll" role="tablist" aria-label="感性カードの絞り込み">
+            ${chipsHtml}
+          </div>
+          <div class="cards-sort-row">
+            <span class="cards-hof-summary">★ 殿堂入り：<strong>${hofCount} / ${HALL_OF_FAME_LIMIT}枚</strong></span>
+            <label class="cards-sort-label">
+              <span>並び替え</span>
+              <select id="cardsSortSelect" class="cards-sort-select" ${sortDisabled}>
+                <option value="newest" ${state.cardsSort === 'newest' ? 'selected' : ''}>新着順</option>
+                <option value="intensity" ${state.cardsSort === 'intensity' ? 'selected' : ''}>熱量順</option>
+                <option value="stale" ${state.cardsSort === 'stale' ? 'selected' : ''}>久々順</option>
+                <option value="peak" ${state.cardsSort === 'peak' ? 'selected' : ''}>ピーク位置順</option>
+              </select>
+            </label>
+          </div>
+        </div>
+      `;
+    }
+
+    // 2. 今日の再会（保存済み実カード3枚以上 ＆ 絞り込み「すべて」＆ 暦日未選択時のみ1枚表示）
+    if (reunionRoot) {
+      if (!state.cardsLoading && realCards.length >= 3 && state.cardsFilter === 'all' && !selectedDate) {
+        const pickup = pickTodayReunionCard(realCards);
+        if (pickup && pickup.card) {
+          const pc = pickup.card;
+          const pKey = getCardStableKey(pc);
+          const pIsHof = isCardInHallOfFame(pKey);
+          reunionRoot.innerHTML = `
+            <div class="reunion-card" role="button" tabindex="0" data-action="open-card-detail" data-card-key="${esc(pKey)}" aria-label="今日の再会：${esc(pc.title)}の詳細を開く">
+              <div class="reunion-head">
+                <span class="reunion-kicker">✦ 今日の再会</span>
+                <span class="reunion-reason">${esc(pickup.reasonLabel)}</span>
+              </div>
+              <div class="reunion-body">
+                <div class="reunion-main">
+                  <div class="reunion-title">${esc(pc.title)}</div>
+                  <div class="reunion-sub">${esc(pc.artist)} ・ 最高潮 ${esc(fmtTime(pc.peakSec))} ・ ✦ ${pc.totalTaps}刻み</div>
+                </div>
+                <span class="reunion-cta">${pIsHof ? '★ ' : ''}開く ▸</span>
+              </div>
+            </div>
+          `;
+        } else {
+          reunionRoot.innerHTML = '';
+        }
+      } else {
+        reunionRoot.innerHTML = '';
+      }
+    }
+
+    const baseCards = selectedDate
       ? allCards.filter((c) => c && c.source !== 'sample' && getCardJstDateKey(c) === selectedDate)
       : allCards;
 
@@ -3941,12 +4500,12 @@
       if (selectedDate) {
         const parts = selectedDate.split('-');
         const label = `${parts[0]}/${Number(parts[1])}/${Number(parts[2])}`;
-        const completeBadgeHtml = isDateComplete3Slots(visibleCards)
+        const completeBadgeHtml = isDateComplete3Slots(baseCards)
           ? '<span class="cal-complete-badge">✦ 3通コンプリート</span>'
           : '';
         filterBar.innerHTML = `
           <div class="cal-filter-bar">
-            <span>🗓 ${esc(label)} の感性カード（${visibleCards.length}枚）${completeBadgeHtml}</span>
+            <span>🗓 ${esc(label)} の感性カード（${baseCards.length}枚）${completeBadgeHtml}</span>
             <button type="button" class="cal-filter-clear" data-action="cal-clear-date">すべて表示</button>
           </div>
         `;
@@ -3963,28 +4522,94 @@
       return;
     }
 
+    // 「♡ 静かな好き」専用ビュー（0タップ振り返りデータは yugen_track_feedback_v1 に保存されるため専用描画）
+    if (state.cardsFilter === 'quiet') {
+      el.innerHTML = renderQuietLikedCardsHtml();
+      return;
+    }
+
+    // フィルタ適用
+    let visibleCards = baseCards.slice();
+    if (state.cardsFilter === 'hof') {
+      visibleCards = visibleCards.filter((c) => c && c.source !== 'sample' && isCardInHallOfFame(c));
+    } else if (state.cardsFilter === 'minor') {
+      visibleCards = visibleCards.filter((c) => c && c.source !== 'sample' && isCardMinorGem(c));
+    } else if (state.cardsFilter.startsWith('tag:')) {
+      const targetTag = state.cardsFilter.slice(4);
+      visibleCards = visibleCards.filter((c) => c && getCardTagsList(c).includes(targetTag));
+    }
+
+    // ソート適用
+    const originalIndex = new Map();
+    visibleCards.forEach((c, idx) => originalIndex.set(c, idx));
+
+    if (state.cardsSort === 'intensity') {
+      visibleCards.sort((a, b) => (
+        getCardIntensityScore(b) - getCardIntensityScore(a)
+        || (originalIndex.get(a) - originalIndex.get(b))
+      ));
+    } else if (state.cardsSort === 'stale') {
+      visibleCards.sort((a, b) => {
+        const va = getCardLastViewedMs(a);
+        const vb = getCardLastViewedMs(b);
+        if (va === 0 && vb > 0) return -1;
+        if (vb === 0 && va > 0) return 1;
+        if (va !== vb) return va - vb;
+        const ta = getCardTimestampMs(a);
+        const tb = getCardTimestampMs(b);
+        if (ta !== tb) return ta - tb;
+        return originalIndex.get(a) - originalIndex.get(b);
+      });
+    } else if (state.cardsSort === 'peak') {
+      visibleCards.sort((a, b) => {
+        const ra = (Number(a.peakSec) || 0) / Math.max(1, Number(a.duration) || 60);
+        const rb = (Number(b.peakSec) || 0) / Math.max(1, Number(b.duration) || 60);
+        if (Math.abs(ra - rb) > 0.0005) return ra - rb;
+        return (Number(a.peakSec) || 0) - (Number(b.peakSec) || 0);
+      });
+    }
+
     if (visibleCards.length === 0) {
-      el.innerHTML = selectedDate
-        ? `<div class="empty-state-box">この日の感性カードはありません。</div>`
-        : `
+      if (state.cardsFilter !== 'all' || selectedDate) {
+        const msg = state.cardsFilter === 'hof'
+          ? '殿堂入りに登録された感性カードはまだありません。各カードの「☆」から最大5枚まで登録できます。'
+          : (state.cardsFilter === 'minor'
+            ? '「◆ 原石発掘」の感性カードはまだありません。'
+            : 'この条件に一致する感性カードはありません。');
+        el.innerHTML = `
+          <div class="empty-state-box">
+            ${esc(msg)}
+            <div style="margin-top:10px;">
+              <button type="button" class="btn-outline" data-action="reset-cards-filter">絞り込みを解除</button>
+            </div>
+          </div>
+        `;
+      } else {
+        el.innerHTML = `
           <div class="empty-state-box">
             まだ保存された感性カードがありません。<br />
             「今日の3曲」から楽曲を聴いて、心が動いた瞬間を刻んでみましょう。
           </div>
         `;
+      }
       return;
     }
 
-    const masteryRank = getMasteryRank(getRealSavedCards().length);
+    const masteryRank = getMasteryRank(realCards.length);
 
     el.innerHTML = visibleCards.map((c) => {
       const dur = c.duration || 60;
       const ytUrl = `https://www.youtube.com/watch?v=${c.youtubeId}`;
       const tex = getCardTextureMeta(c);
       const isReal = c.source !== 'sample';
+      const cardKey = getCardStableKey(c);
+      const isHof = isReal && isCardInHallOfFame(cardKey);
       const rankCardClass = isReal ? masteryRank.cardClass : '';
       const rankBadgeHtml = isReal
         ? `<span class="rank-emblem ${masteryRank.className}">${masteryRank.icon} ${esc(masteryRank.label)}</span>`
+        : '';
+      const hofBtnHtml = isReal
+        ? `<button type="button" class="hof-btn hof-btn-sm ${isHof ? 'is-active' : ''}" data-action="toggle-hall-of-fame" data-card-key="${esc(cardKey)}" aria-pressed="${isHof ? 'true' : 'false'}" title="${isHof ? '殿堂入りを解除' : '殿堂入りに登録（最大5枚）'}">${isHof ? '★ 殿堂入り' : '☆'}</button>`
         : '';
       const svgHtml = buildDensitySvg(c.bins, {
         id: c.id,
@@ -4003,14 +4628,17 @@
       const sourceLabel = c.source === 'cloud' ? ' ・ ☁ クラウド' : (c.source === 'local' ? ' ・ 端末保存' : '');
       const revealRowHtml = isReal ? buildRevealBadgeHtml(c, true) : '';
       return `
-        <article class="kansei-card ${tex.className} ${rankCardClass}">
+        <article class="kansei-card ${tex.className} ${rankCardClass} ${isHof ? 'is-hall-of-fame' : ''}" data-card-key="${esc(cardKey)}">
           <div class="kansei-head">
-            <div>
+            <div class="kansei-head-tap" data-action="open-card-detail" data-card-key="${esc(cardKey)}" role="button" tabindex="0">
               <h3 class="kansei-title">${esc(c.title)}</h3>
               <div class="kansei-meta">${esc(c.artist)} ・ ${esc(c.genre)} ・ ${esc(c.date)}${sourceLabel}${tex.chipsHtml}</div>
             </div>
             <div class="kansei-head-right">
-              <span class="kansei-count">✦ ${c.totalTaps}刻み</span>
+              <div class="kansei-head-top-badges">
+                ${hofBtnHtml}
+                <span class="kansei-count">✦ ${c.totalTaps}刻み</span>
+              </div>
               ${rankBadgeHtml}
             </div>
           </div>
@@ -4022,6 +4650,7 @@
           <div class="kansei-meta">盛り上がりTOP3（タップで2秒前から再生）：</div>
           ${chipsHtml || '<div class="kansei-meta" style="margin-top:4px;">ピークデータなし</div>'}
           <div class="kansei-actions">
+            <button type="button" class="btn-outline" data-action="open-card-detail" data-card-key="${esc(cardKey)}">詳細・ピーク再聴</button>
             <a class="btn-outline" href="${esc(ytUrl)}" target="_blank" rel="noopener">YouTubeで開く・保存</a>
             <button class="btn-outline" data-action="copy-url" data-url="${esc(ytUrl)}">URLコピー</button>
             <button type="button" class="btn-outline btn-share-mini" data-action="share-saved-card" data-card-id="${esc(c.id)}">🖼 シェア</button>
@@ -4097,33 +4726,41 @@
 
         <div class="creator-policy-body ${open ? '' : 'is-collapsed'}">
           <div class="creator-policy-section">
-            <h4>無料の基本利用（現在提供中）</h4>
+            <h4>基本利用（現在・無料）</h4>
             <ul class="creator-policy-list">
-              <li><strong>楽曲の登録・編集・非公開／削除</strong>：いつでも自分の楽曲を管理できます。</li>
-              <li><strong>先入観ゼロの通常選出</strong>：聴く前〜再生中は再生数・登録者数・知名度を隠して届けるため、無名でも音そのもので評価されます。</li>
-              <li><strong>6分以下の公平な土俵</strong>：YouTubeで公開・埋め込み許可・90〜360秒の楽曲を対象に、リスナーの好みと段階配分で選出します。</li>
+              <li><strong>無料枠の目安</strong>：同時公開 <strong>${FREE_PUBLIC_TRACK_LIMIT}曲</strong>（非公開の保管枠込み <strong>${FREE_TOTAL_TRACK_LIMIT}曲</strong> 目安）。過去の曲を非公開のまま保管できるため、反応履歴を失わずに済みます。</li>
+              <li><strong>管理・プレビュー</strong>：楽曲の登録・編集・非公開切替・削除・手紙での見え方プレビューをいつでも利用できます。</li>
+              <li><strong>先入観ゼロの通常選出（6分以下）</strong>：聴く前〜再生中は再生数・登録者数・知名度を隠して届けるため、無名でも音そのもので評価されます。</li>
+            </ul>
+          </div>
+
+          <div class="creator-policy-section">
+            <h4>詳細アナリティクス <span class="creator-policy-status-tag">準備中</span></h4>
+            <ul class="creator-policy-list">
+              <li><strong>実測時間帯ベースのフィードバック</strong>：数字だけでなく、実測時間帯（例：<code>0:45〜1:05付近</code>）をもとにした <strong>波形タイプ診断・次作への小さな実験ヒント・モチベーションが上がる成長コメント</strong> を提供する構想です。</li>
+              <li><strong>0タップ「静かな好き」の翻訳</strong>：連打されなくても「静かに浸られた好き」として前向きに可視化する設計を準備中です。</li>
+            </ul>
+          </div>
+
+          <div class="creator-policy-section">
+            <h4>配信ブースト（消化型チケット方式） <span class="creator-policy-status-tag">準備中</span></h4>
+            <ul class="creator-policy-list">
+              <li><strong>1枠の定義</strong>：ポストに並んだだけの未開封は数えず、<strong>「開封して一定時間（目安30〜60秒以上）再生されたユニークなリスナー ${BOOST_REACH_TARGET_PER_SLOT}人」に届き切るまで期限なしで消化される1口</strong>として設計しています（追加枠の保有上限は最大${MAX_BOOST}枠を想定）。</li>
+              <li><strong>リスナー体験を守る安全弁</strong>：同時ブーストは最大 <strong>3〜5曲</strong> 目安。リスナー1日3曲のうちサポート配信枠は最大 <strong>1枠まで</strong>・同一クリエイターは連続させない方針です。聴く前は完全非表示とし、刻印後にのみ誠実に開示する想定です。</li>
             </ul>
           </div>
 
           <div class="creator-policy-section creator-policy-promise">
             <h4>公平性の約束</h4>
-            <p>今後有料オプションを導入する場合でも、<strong>「通常選出の公平性」や「リスナーが刻んだ心の密度スコア」を課金で操作・優遇することは一切行いません。</strong></p>
+            <p>今後有料オプションを導入する場合でも、<strong>反応数・刻印数の保証や、リスナーが刻んだ心の密度スコア・通常選出の公平性を課金で操作することは一切行いません。</strong></p>
           </div>
 
           <div class="creator-policy-section">
-            <h4>今後の有料オプション <span class="creator-policy-status-tag">準備中／検討中</span></h4>
+            <h4>枠拡張・試験運用メモ ＆ 配信対象条件</h4>
             <ul class="creator-policy-list">
-              <li><strong>詳細な反応レポート</strong>：秒数・展開ごとの反応傾向や過去比較などの深掘り分析（準備中）。</li>
-              <li><strong>別枠の試験配信ブースト</strong>：通常選出とは分離した試聴機会の提供。聴く前は先入観を防ぐため非表示とし、刻印後に「サポート配信枠」等と誠実に開示する設計を検討中です。</li>
-              <li><strong>登録枠・複数名義管理の拡張</strong>：複数プロジェクトやレーベル向けの管理機能（検討中）。</li>
-            </ul>
-          </div>
-
-          <div class="creator-policy-section">
-            <h4>配信対象条件 ＆ 公開後の管理ポリシー</h4>
-            <ul class="creator-policy-list">
+              <li><strong>枠拡張・仕様について</strong>：有料プランでの公開枠・保管枠の拡張や料金・仕様は現在 <strong>準備中／検討中</strong> です。試験運用を踏まえて調整します。</li>
               <li><strong>配信条件</strong>：YouTubeで「公開」設定・埋め込み許可ON・90〜360秒、かつご自身のオリジナル曲または配信許可を得た楽曲。</li>
-              <li><strong>公開後の管理</strong>：登録後もいつでもメタ情報編集・非公開（選出の一時停止）・削除が可能です。非公開／削除した曲は以後の選出候補から即座に外れます（すでにリスナーが獲得した感性カードや記録は残る場合があります）。</li>
+              <li><strong>公開後の管理</strong>：登録後もいつでも編集・非公開（選出の一時停止）・削除が可能です。非公開／削除した曲は以後の選出候補から即座に外れます（すでにリスナーが獲得した感性カードや記録は残る場合があります）。</li>
             </ul>
           </div>
         </div>
@@ -4354,6 +4991,9 @@
 
     // 本人所有曲（ownerUid === currentUser.uid）のみ管理一覧に表示
     const ownedTracks = state.creatorTracks.filter((t) => t && t.ownerUid === state.user.uid);
+    const publicOwnedCount = ownedTracks.filter((t) => t.isPublic !== false).length;
+    const totalOwnedCount = ownedTracks.length;
+    const isOverFreeGuide = publicOwnedCount > FREE_PUBLIC_TRACK_LIMIT || totalOwnedCount > FREE_TOTAL_TRACK_LIMIT;
     const boostCount = ownedTracks.filter((t) => t.boosted).length;
     const filtered = ownedTracks.filter((t) => {
       const q = state.creatorSearch.trim().toLowerCase();
@@ -4425,8 +5065,8 @@
                     ${tagsHtml}
                   </div>
                 </div>
-                <button class="boost-toggle ${t.boosted ? 'on' : ''}" data-action="toggle-boost" data-id="${esc(t.id)}">
-                  ${t.boosted ? '★ ブーストON' : '☆ 通常枠'}
+                <button class="boost-toggle ${t.boosted ? 'on' : ''}" data-action="toggle-boost" data-id="${esc(t.id)}" title="試験運用中（枠消費なし）／本番ではチケット消化型ブーストへ移行予定">
+                  ${t.boosted ? '★ ブーストON（試験）' : '☆ 通常枠'}
                 </button>
               </div>
               ${isOwner ? `
@@ -4564,15 +5204,38 @@
       </div>
 
       <div class="creator-box">
-        <h3>自分の登録楽曲の管理（${ownedTracks.length}曲）</h3>
+        <h3>自分の登録楽曲の管理（${totalOwnedCount}曲）</h3>
+
+        <div class="creator-quota-meter ${isOverFreeGuide ? 'is-over' : ''}">
+          <div class="creator-quota-row">
+            <span class="creator-quota-text">
+              公開中 <strong>${publicOwnedCount} / ${FREE_PUBLIC_TRACK_LIMIT}曲</strong>（非公開込み <strong>${totalOwnedCount} / ${FREE_TOTAL_TRACK_LIMIT}曲</strong>・無料枠目安）
+            </span>
+          </div>
+          <div class="creator-quota-bars">
+            <div class="creator-quota-bar-item">
+              <span>公開枠</span>
+              <div class="boost-bar-bg"><div class="boost-bar-fill" style="width:${Math.min(100, (publicOwnedCount / FREE_PUBLIC_TRACK_LIMIT) * 100)}%"></div></div>
+            </div>
+            <div class="creator-quota-bar-item">
+              <span>保管枠</span>
+              <div class="boost-bar-bg"><div class="boost-bar-fill" style="width:${Math.min(100, (totalOwnedCount / FREE_TOTAL_TRACK_LIMIT) * 100)}%"></div></div>
+            </div>
+          </div>
+          ${isOverFreeGuide && !ENFORCE_FREE_TRACK_LIMIT ? `
+            <div class="creator-quota-note">※現在は試験運用中のためそのまま管理できます</div>
+          ` : ''}
+        </div>
+
         <div class="boost-meter">
           <div class="boost-meter-top">
-            <span>ブースト適用中（1アーティスト上限${MAX_BOOST}曲）</span>
-            <span style="color:var(--accent);">${boostCount} / ${MAX_BOOST} 曲</span>
+            <span>試験運用中（枠消費なし）｜チケット消化型ブースト（準備中）</span>
+            <span style="color:var(--accent);">ON: ${boostCount}曲（保有上限${MAX_BOOST}枠想定）</span>
           </div>
           <div class="boost-bar-bg">
             <div class="boost-bar-fill" style="width:${Math.min(100, (boostCount / MAX_BOOST) * 100)}%"></div>
           </div>
+          <div class="boost-meter-sub">本番では1枠＝開封＆再生${BOOST_REACH_TARGET_PER_SLOT}人目安の消化型チケット（同時3〜5曲目安・準備中）へ移行予定</div>
         </div>
 
         <div class="filter-row">
@@ -5983,7 +6646,7 @@
     if (nextBoosted) {
       const count = state.creatorTracks.filter((t) => t.boosted).length;
       if (count >= MAX_BOOST) {
-        showToast(`公平性ルールにより、ブースト上限は1アーティスト${MAX_BOOST}曲までです`);
+        showToast(`試験運用中のブースト設定は最大${MAX_BOOST}曲までです（本番では消化型チケット保有上限${MAX_BOOST}枠を想定）`);
         return;
       }
     }
@@ -5993,7 +6656,7 @@
 
     try {
       await DB.updateTrackBoost(track.id, nextBoosted);
-      showToast(nextBoosted ? `「${track.title}」をブーストONにしました` : `「${track.title}」を通常枠に戻しました`);
+      showToast(nextBoosted ? `「${track.title}」をブーストONにしました（試験運用中・枠消費なし）` : `「${track.title}」を通常枠に戻しました`);
     } catch (err) {
       console.error('[Boost] Update failed:', err);
       track.boosted = !nextBoosted;
@@ -6102,6 +6765,12 @@
       return;
     }
 
+    const cardDetailModal = document.getElementById('cardDetailModal');
+    if (cardDetailModal && cardDetailModal.classList.contains('open')) {
+      closeCardDetailModal({ fromPopState: true });
+      return;
+    }
+
     const creatorDeleteModal = document.getElementById('creatorDeleteModal');
     if (creatorDeleteModal && creatorDeleteModal.classList.contains('open')) {
       closeCreatorDeleteModal({ fromPopState: true });
@@ -6154,7 +6823,18 @@
   });
 
   document.addEventListener('keydown', (e) => {
+    if ((e.key === 'Enter' || e.key === ' ') && e.target && e.target.matches('[role="button"][data-action="open-card-detail"]')) {
+      e.preventDefault();
+      const cardKey = e.target.dataset.cardKey || '';
+      if (cardKey) openCardDetailModal(cardKey);
+      return;
+    }
     if (e.key !== 'Escape') return;
+    const cardDetailModal = document.getElementById('cardDetailModal');
+    if (cardDetailModal && cardDetailModal.classList.contains('open')) {
+      closeCardDetailModal();
+      return;
+    }
     const creatorDeleteModal = document.getElementById('creatorDeleteModal');
     if (creatorDeleteModal && creatorDeleteModal.classList.contains('open')) {
       closeCreatorDeleteModal();
@@ -6235,6 +6915,10 @@
       closeCreatorDeleteModal();
       return;
     }
+    if (e.target && e.target.id === 'cardDetailModal') {
+      closeCardDetailModal();
+      return;
+    }
     if (e.target && e.target.id === 'onboardingModal') {
       closeOnboardingModal();
       return;
@@ -6282,6 +6966,10 @@
       return;
     }
     if (action === 'seek-preview') {
+      const cardDetailModal = document.getElementById('cardDetailModal');
+      if (cardDetailModal && cardDetailModal.classList.contains('open')) {
+        closeCardDetailModal({ skipHistoryPop: true });
+      }
       const sec = Number(target.dataset.sec || 0);
       const startFrom = Math.max(0, sec - 2);
       showToast(`${fmtTime(sec)} の2秒前（${fmtTime(startFrom)}）から頭出し再生します`);
@@ -6481,6 +7169,31 @@
       renderSavedCards();
       return;
     }
+    if (action === 'set-cards-filter') {
+      state.cardsFilter = target.dataset.filter || 'all';
+      renderSavedCards();
+      return;
+    }
+    if (action === 'reset-cards-filter') {
+      state.cardsFilter = 'all';
+      state.selectedCalendarDateKey = null;
+      renderSavedCards();
+      return;
+    }
+    if (action === 'toggle-hall-of-fame') {
+      e.stopPropagation();
+      toggleCardHallOfFame(target.dataset.cardKey || '');
+      return;
+    }
+    if (action === 'open-card-detail') {
+      const cardKey = target.dataset.cardKey || '';
+      if (cardKey) openCardDetailModal(cardKey);
+      return;
+    }
+    if (action === 'close-card-detail') {
+      closeCardDetailModal();
+      return;
+    }
     if (action === 'toggle-codex') {
       state.codexOpen = !state.codexOpen;
       renderCardsInsights();
@@ -6655,6 +7368,9 @@
       if (key) {
         removeTrackFeedbackByKey(key);
         renderCardsInsights();
+        if (state.tab === 'cards' && state.cardsFilter === 'quiet') {
+          renderSavedCards();
+        }
         showToast('フィードバックを解除しました');
       }
       return;
@@ -6848,6 +7564,11 @@
 
   document.addEventListener('change', (e) => {
     if (!e.target) return;
+    if (e.target.id === 'cardsSortSelect') {
+      state.cardsSort = e.target.value || 'newest';
+      renderSavedCards();
+      return;
+    }
     if (e.target.id === 'creatorFilterSelect') {
       state.creatorFilter = e.target.value;
       renderCreator();

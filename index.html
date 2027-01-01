@@ -24,7 +24,7 @@
       <div class="header-top">
         <div class="brand-group">
           <div class="brand-title"><span class="brand-dot"></span>有限ミュージック</div>
-          <button type="button" id="headerVersionBtn" class="header-ver-btn" data-action="check-app-update" title="現在のバージョン・更新チェック">v35</button>
+          <button type="button" id="headerVersionBtn" class="header-ver-btn" data-action="check-app-update" title="現在のバージョン・更新チェック">v36</button>
           <button type="button" id="headerGuideBtn" class="header-guide-btn" data-action="open-onboarding" aria-label="はじめての有限ミュージックガイドを開く" title="遊び方ガイド">?</button>
         </div>
         <div id="headerAuthArea" class="header-auth-area">
@@ -100,6 +100,8 @@
           </div>
         </div>
 
+        <div id="cardsToolbarRoot" class="cards-toolbar-root"></div>
+        <div id="cardsReunionRoot" class="cards-reunion-root"></div>
         <div id="savedCardsList" class="cards-list"></div>
       </section>
 
@@ -117,7 +119,7 @@
       <button type="button" id="pwaInstallBtn" class="pwa-install-btn" data-action="pwa-install">
         ＋ ホーム画面に追加
       </button>
-      <span id="appVersionBadge" class="app-version-text">YUGEN MUSIC v35</span>
+      <span id="appVersionBadge" class="app-version-text">YUGEN MUSIC v36</span>
     </footer>
 
     <nav class="bottom-nav">
@@ -250,6 +252,11 @@
   <!-- Creator 2-Step Track Delete Confirmation Modal -->
   <div id="creatorDeleteModal" class="overlay-modal" aria-hidden="true" role="dialog" aria-label="楽曲の削除確認">
     <div id="creatorDeleteModalBody" class="overlay-sheet creator-delete-sheet"></div>
+  </div>
+
+  <!-- Kansei Card Detail Modal (v36 Reunion UI) -->
+  <div id="cardDetailModal" class="overlay-modal card-detail-modal" aria-hidden="true" role="dialog" aria-label="感性カードの詳細">
+    <div id="cardDetailModalBody" class="overlay-sheet card-detail-sheet"></div>
   </div>
 
   <div id="toast" class="toast"></div>

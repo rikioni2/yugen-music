@@ -5094,3 +5094,397 @@ body.theme-calm .reveal-tier-box.reveal-tier-famous {
   opacity: 0.55;
   cursor: not-allowed;
 }
+
+/* =========================================================
+   v36: 感性カード 再会UI（今日の再会・殿堂入り・絞り込み＆ソート・カード詳細）
+   ========================================================= */
+.cards-toolbar-root {
+  margin-bottom: 10px;
+}
+.cards-toolbar {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.cards-filter-scroll {
+  display: flex;
+  flex-wrap: nowrap;
+  gap: 6px;
+  overflow-x: auto;
+  padding: 2px 1px 4px;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: none;
+}
+.cards-filter-scroll::-webkit-scrollbar {
+  display: none;
+}
+.cards-filter-chip {
+  flex: 0 0 auto;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text-sub);
+  border-radius: 999px;
+  padding: 6px 12px;
+  font-size: 0.72rem;
+  font-weight: 700;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease, transform 0.12s ease;
+}
+.cards-filter-chip:active {
+  transform: scale(0.96);
+}
+.cards-filter-chip.active {
+  background: var(--primary);
+  color: #FFFFFF;
+  border-color: var(--primary);
+}
+body.theme-futuristic .cards-filter-chip.active {
+  color: #06131C;
+  font-weight: 800;
+}
+.cards-sort-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.cards-hof-summary {
+  font-size: 0.72rem;
+  color: var(--text-sub);
+}
+.cards-hof-summary strong {
+  color: var(--text);
+}
+.cards-sort-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.71rem;
+  color: var(--text-sub);
+  font-weight: 700;
+}
+.cards-sort-select {
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text);
+  border-radius: 9px;
+  padding: 5px 10px;
+  font-size: 0.73rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+.cards-sort-select:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+/* 今日の再会（ピックアップ1枚・全3テーマ高コントラスト） */
+.cards-reunion-root {
+  margin-bottom: 12px;
+}
+.reunion-card {
+  position: relative;
+  border-radius: 16px;
+  padding: 13px 14px;
+  border: 1.5px solid rgba(200, 138, 59, 0.52);
+  background: linear-gradient(140deg, rgba(244, 213, 122, 0.14) 0%, var(--surface) 62%);
+  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.08);
+  cursor: pointer;
+  transition: transform 0.14s ease, border-color 0.18s ease, box-shadow 0.18s ease;
+}
+.reunion-card:active {
+  transform: scale(0.99);
+}
+body.theme-cute .reunion-card {
+  border-color: rgba(217, 108, 152, 0.5);
+  background: linear-gradient(140deg, #FFF5F8 0%, #FFFFFF 65%);
+}
+body.theme-futuristic .reunion-card {
+  border-color: rgba(56, 232, 255, 0.5);
+  background: linear-gradient(140deg, rgba(20, 42, 68, 0.92) 0%, rgba(12, 22, 38, 0.94) 100%);
+  box-shadow: 0 10px 24px rgba(0, 0, 0, 0.35);
+}
+.reunion-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+.reunion-kicker {
+  font-size: 0.69rem;
+  font-weight: 900;
+  letter-spacing: 0.06em;
+  color: var(--primary);
+}
+body.theme-futuristic .reunion-kicker {
+  color: #7DF2FF;
+}
+.reunion-reason {
+  font-size: 0.66rem;
+  font-weight: 800;
+  padding: 2px 9px;
+  border-radius: 999px;
+  background: rgba(200, 138, 59, 0.16);
+  color: var(--text);
+  border: 1px solid rgba(200, 138, 59, 0.38);
+  white-space: nowrap;
+}
+body.theme-cute .reunion-reason {
+  background: #FFE8F1;
+  color: #7A2347;
+  border-color: rgba(217, 108, 152, 0.42);
+}
+body.theme-futuristic .reunion-reason {
+  background: rgba(56, 232, 255, 0.15);
+  color: #E2FAFF;
+  border-color: rgba(56, 232, 255, 0.42);
+}
+.reunion-body {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.reunion-main {
+  min-width: 0;
+  flex: 1;
+}
+.reunion-title {
+  font-size: 0.94rem;
+  font-weight: 800;
+  color: var(--text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.reunion-sub {
+  margin-top: 2px;
+  font-size: 0.72rem;
+  color: var(--text-sub);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.reunion-cta {
+  flex-shrink: 0;
+  font-size: 0.73rem;
+  font-weight: 800;
+  color: var(--primary);
+  padding: 5px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+}
+body.theme-futuristic .reunion-cta {
+  color: #8CF3FF;
+  border-color: rgba(56, 232, 255, 0.36);
+  background: rgba(56, 232, 255, 0.1);
+}
+
+/* 殿堂入りトグルボタン ＆ カードヘッダ連携 */
+.kansei-head-tap {
+  flex: 1;
+  min-width: 0;
+  cursor: pointer;
+}
+.kansei-head-top-badges {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+}
+.hof-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--text-sub);
+  border-radius: 999px;
+  padding: 4px 10px;
+  font-size: 0.7rem;
+  font-weight: 800;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: transform 0.12s ease, background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+}
+.hof-btn:active {
+  transform: scale(0.94);
+}
+.hof-btn-sm {
+  padding: 3px 8px;
+  font-size: 0.67rem;
+}
+.hof-btn.is-active {
+  background: linear-gradient(135deg, #FCE3A1 0%, #D99B2E 100%);
+  color: #241604;
+  border-color: #C98A1F;
+}
+.hof-btn-count {
+  font-size: 0.64rem;
+  opacity: 0.85;
+}
+.kansei-card.is-hall-of-fame {
+  box-shadow: 0 0 0 1px rgba(217, 155, 46, 0.42), 0 8px 22px rgba(217, 155, 46, 0.12);
+}
+
+/* 静かな好き（0タップ振り返り）カード */
+.quiet-like-pill {
+  display: inline-block;
+  font-size: 0.65rem;
+  font-weight: 800;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgba(217, 155, 46, 0.16);
+  color: var(--primary);
+  border: 1px solid rgba(217, 155, 46, 0.36);
+}
+.quiet-like-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-top: 6px;
+}
+.quiet-like-tag {
+  font-size: 0.66rem;
+  font-weight: 700;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--surface-2);
+  color: var(--text-sub);
+  border: 1px solid var(--border);
+}
+
+/* 感性カード詳細モーダル */
+.card-detail-sheet {
+  max-width: 420px;
+  text-align: left;
+  max-height: 88vh;
+  overflow-y: auto;
+}
+.card-detail-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+.card-detail-title {
+  margin: 0;
+  font-size: 1.08rem;
+  font-weight: 900;
+  color: var(--text);
+  line-height: 1.35;
+}
+.card-detail-meta {
+  margin-top: 4px;
+  font-size: 0.74rem;
+  color: var(--text-sub);
+  line-height: 1.45;
+}
+.card-detail-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-top: 8px;
+}
+.card-detail-tag {
+  font-size: 0.67rem;
+  font-weight: 700;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--surface-2);
+  color: var(--text-sub);
+  border: 1px solid var(--border);
+}
+.btn-peak-relisten {
+  display: block;
+  width: 100%;
+  margin-top: 12px;
+  padding: 11px 14px;
+  border-radius: 12px;
+  text-align: center;
+  text-decoration: none;
+  font-size: 0.82rem;
+  font-weight: 800;
+  color: #1F1304;
+  background: linear-gradient(135deg, #FCE3A1 0%, #D9A43D 100%);
+  border: 1px solid #C68A1E;
+  box-shadow: 0 6px 16px rgba(217, 164, 61, 0.24);
+  transition: transform 0.12s ease, filter 0.15s ease;
+}
+.btn-peak-relisten:active {
+  transform: scale(0.98);
+  filter: brightness(0.96);
+}
+.card-detail-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 10px;
+}
+.card-detail-actions .btn-outline {
+  flex: 1 1 auto;
+  text-align: center;
+}
+
+/* =========================================================
+   v36: クリエイター無料枠（公開3 / 保管10）メーター ＆ B案ブースト補足
+   ========================================================= */
+.creator-quota-meter {
+  padding: 10px 12px;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  background: rgba(255, 255, 255, 0.03);
+  margin-bottom: 10px;
+}
+.creator-quota-meter.is-over {
+  border-color: rgba(245, 158, 11, 0.45);
+  background: rgba(245, 158, 11, 0.08);
+}
+.creator-quota-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.creator-quota-text {
+  font-size: 0.76rem;
+  color: var(--text-sub);
+  line-height: 1.45;
+}
+.creator-quota-text strong {
+  color: var(--text);
+}
+.creator-quota-bars {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+  margin-top: 8px;
+}
+.creator-quota-bar-item {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.creator-quota-bar-item span {
+  font-size: 0.65rem;
+  color: var(--text-sub);
+  font-weight: 700;
+}
+.creator-quota-note {
+  margin-top: 7px;
+  font-size: 0.7rem;
+  color: #FCD34D;
+  line-height: 1.45;
+}
+.boost-meter-sub {
+  margin-top: 6px;
+  font-size: 0.68rem;
+  color: var(--text-sub);
+  line-height: 1.45;
+}
