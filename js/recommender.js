@@ -382,6 +382,7 @@
       ? Math.max(0, Math.floor(Number(raw.subscriberCount)))
       : null;
     const publishedAt = raw.publishedAt ? String(raw.publishedAt) : null;
+    const isPublic = raw.isPublic !== false && raw.visibility !== 'private' && raw.status !== 'draft';
 
     return {
       id,
@@ -399,6 +400,7 @@
       origin,
       originLabel: ORIGIN_LABELS[origin] || '世界の良曲',
       tier,
+      isPublic,
       viewCount,
       subscriberCount,
       publishedAt,
@@ -437,14 +439,14 @@
       }
     });
 
-    // 3) Firestore クリエイター曲を優先上書き（同一 youtubeId 重複排除）
+    // 3) Firestore クリエイター曲を優先上書き（非公開・下書きは確実に除外、同一 youtubeId 重複排除）
     (Array.isArray(firestoreTracks) ? firestoreTracks : []).forEach((item) => {
       const norm = normalizeTrack(item, 'creator');
-      if (!norm) return;
+      if (!norm || norm.isPublic === false) return;
       byYoutubeId.set(norm.youtubeId, norm);
     });
 
-    return Array.from(byYoutubeId.values());
+    return Array.from(byYoutubeId.values()).filter((t) => t && t.isPublic !== false);
   }
 
   /* ---- 共通スコアヘルパー ---- */
@@ -775,7 +777,7 @@
 
     // まず再生エラー除外と完全一致dislikeを除外
     const nonExactPool = pool.filter((t) => {
-      if (!t || !t.youtubeId) return false;
+      if (!t || !t.youtubeId || t.isPublic === false) return false;
       if (excludedIds.has(t.id) || excludedYtIds.has(t.youtubeId)) return false;
       return true;
     });
@@ -900,9 +902,9 @@
       profile.dislikedYtIds.forEach((yt) => hardExcludeYtIds.add(yt));
     }
 
-    // 厳格除外（通常3曲・完全一致dislike・再生エラー）
+    // 厳格除外（非公開・通常3曲・完全一致dislike・再生エラー）
     const nonHardExcluded = pool.filter((t) => {
-      if (!t || !t.youtubeId) return false;
+      if (!t || !t.youtubeId || t.isPublic === false) return false;
       if (hardExcludeIds.has(String(t.id)) || hardExcludeYtIds.has(String(t.youtubeId))) return false;
       return true;
     });

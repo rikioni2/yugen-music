@@ -48,6 +48,7 @@ service cloud.firestore {
                'duration',
                'note',
                'boosted',
+               'isPublic',
                'deliveries',
                'taps',
                'createdAt',
@@ -66,6 +67,7 @@ service cloud.firestore {
           && data.duration is number && data.duration >= 1 && data.duration <= 7200
           && data.note is string && data.note.size() <= 300
           && data.boosted is bool
+          && (!('isPublic' in data) || data.isPublic is bool)
           && data.deliveries == 0
           && data.taps == 0
           && data.createdAt == request.time
@@ -80,26 +82,32 @@ service cloud.firestore {
           // 作成者UIDと作成日時の変更を禁止
           && data.ownerUid == resource.data.ownerUid
           && data.createdAt == resource.data.createdAt
-          // 許可する更新フィールドのみ（boosted切替および将来の曲メタ編集）
+          // 許可する更新フィールドのみ（boosted切替・公開/非公開切替・曲メタ＆動画URL編集）
           && changed.hasOnly([
                'boosted',
+               'isPublic',
                'title',
                'artistName',
                'genres',
                'moods',
                'tags',
                'genre',
+               'youtubeId',
+               'youtubeUrl',
                'note',
                'duration',
                'updatedAt'
              ])
           && data.boosted is bool
+          && (!('isPublic' in data) || data.isPublic is bool)
           && data.title is string && data.title.size() >= 1 && data.title.size() <= 120
           && data.artistName is string && data.artistName.size() >= 1 && data.artistName.size() <= 80
           && data.genres is list && data.genres.size() <= 3
           && data.moods is list && data.moods.size() <= 3
           && data.tags is list && data.tags.size() >= 1 && data.tags.size() <= 3
           && data.genre is string && data.genre.size() >= 1 && data.genre.size() <= 100
+          && isValidYouTubeId(data.youtubeId)
+          && data.youtubeUrl is string && data.youtubeUrl.size() >= 11 && data.youtubeUrl.size() <= 200
           && data.note is string && data.note.size() <= 300
           && data.duration is number && data.duration >= 1 && data.duration <= 7200
           && data.updatedAt == request.time;

@@ -271,6 +271,7 @@
       duration: Math.max(1, Number(d.duration) || 180),
       note: d.note || '',
       boosted: !!d.boosted,
+      isPublic: d.isPublic !== false,
       deliveries: Number(d.deliveries) || 0,
       taps: Number(d.taps) || 0,
       logCount: 0,
@@ -296,25 +297,80 @@
 
     const docData = {
       ownerUid: payload.ownerUid,
-      title: String(payload.title || '').trim(),
-      artistName: String(payload.artistName || '').trim() || 'Unknown Artist',
+      title: String(payload.title || '').trim().slice(0, 120),
+      artistName: (String(payload.artistName || '').trim() || 'Unknown Artist').slice(0, 80),
       genres,
       moods,
       tags,
-      genre: tags.join(' / ') || 'Electronic',
+      genre: (tags.join(' / ') || 'Electronic').slice(0, 100),
       youtubeId,
       youtubeUrl: `https://www.youtube.com/watch?v=${youtubeId}`,
-      duration: Math.max(1, Number(payload.duration) || 180),
-      note: String(payload.note || '').trim(),
+      duration: Math.max(1, Math.min(7200, Math.round(Number(payload.duration) || 180))),
+      note: String(payload.note || '').trim().slice(0, 300),
       boosted: !!payload.boosted,
       deliveries: 0,
       taps: 0,
       createdAt: fb().FieldValue.serverTimestamp(),
       updatedAt: fb().FieldValue.serverTimestamp()
     };
+    // デフォルト公開(true)時は省略して旧ルール下でも作成可能にし、非公開(false)指定時のみ明示保存
+    if (payload.isPublic === false) {
+      docData.isPublic = false;
+    }
 
     const ref = await fb().db.collection('tracks').add(docData);
-    return normalizeTrackDoc({ id: ref.id, data: () => Object.assign({}, docData, { createdAt: Date.now() }) });
+    return normalizeTrackDoc({ id: ref.id, data: () => Object.assign({}, docData, { isPublic: payload.isPublic !== false, createdAt: Date.now() }) });
+  }
+
+  async function updateTrack(trackId, payload) {
+    if (!isAvailable() || !trackId) throw new Error('Firebaseが利用できません');
+    const genres = Array.isArray(payload.genres) ? payload.genres.slice(0, MAX_TAGS) : [];
+    const moods = Array.isArray(payload.moods) ? payload.moods.slice(0, MAX_TAGS) : [];
+    const tags = (Array.isArray(payload.tags) && payload.tags.length > 0
+      ? payload.tags
+      : genres.concat(moods)
+    ).slice(0, MAX_TAGS);
+
+    const updateData = {
+      title: String(payload.title || '').trim().slice(0, 120),
+      artistName: (String(payload.artistName || '').trim() || 'Unknown Artist').slice(0, 80),
+      genres,
+      moods,
+      tags,
+      genre: (tags.join(' / ') || 'Electronic').slice(0, 100),
+      duration: Math.max(1, Math.min(7200, Math.round(Number(payload.duration) || 180))),
+      note: String(payload.note || '').trim().slice(0, 300),
+      updatedAt: fb().FieldValue.serverTimestamp()
+    };
+
+    if (payload.youtubeIdChanged) {
+      const youtubeId = extractYouTubeId(payload.youtubeId || payload.youtubeUrl);
+      if (!youtubeId) {
+        throw new Error('有効なYouTube URLまたは11文字の動画IDを入力してください');
+      }
+      updateData.youtubeId = youtubeId;
+      updateData.youtubeUrl = `https://www.youtube.com/watch?v=${youtubeId}`;
+    }
+
+    if (payload.isPublicChanged && typeof payload.isPublic === 'boolean') {
+      updateData.isPublic = payload.isPublic;
+    }
+
+    await fb().db.collection('tracks').doc(trackId).update(updateData);
+    return updateData;
+  }
+
+  async function updateTrackVisibility(trackId, isPublic) {
+    if (!isAvailable() || !trackId) throw new Error('Firebaseが利用できません');
+    await fb().db.collection('tracks').doc(trackId).update({
+      isPublic: !!isPublic,
+      updatedAt: fb().FieldValue.serverTimestamp()
+    });
+  }
+
+  async function deleteTrack(trackId) {
+    if (!isAvailable() || !trackId) throw new Error('Firebaseが利用できません');
+    await fb().db.collection('tracks').doc(trackId).delete();
   }
 
   async function getCreatorTracks(ownerUid) {
@@ -333,7 +389,7 @@
     const snap = await fb().db.collection('tracks')
       .limit(limitCount || 30)
       .get();
-    const list = snap.docs.map(normalizeTrackDoc);
+    const list = snap.docs.map(normalizeTrackDoc).filter((t) => t.isPublic !== false);
     list.sort((a, b) => b.createdAtMs - a.createdAtMs);
     return list;
   }
@@ -610,6 +666,9 @@
     saveArtistName,
     saveUserInfluence,
     createTrack,
+    updateTrack,
+    updateTrackVisibility,
+    deleteTrack,
     getCreatorTracks,
     getPublicTracks,
     updateTrackBoost,

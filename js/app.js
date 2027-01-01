@@ -2,7 +2,7 @@
   const DB = window.YugenDB;
   const REC = window.YugenRecommender;
   const SHARE = window.YugenShare;
-  const APP_VERSION = 'v34';
+  const APP_VERSION = 'v35';
   const MAX_BOOST = (DB && DB.MAX_BOOST) || 20;
   const MAX_TAGS = (DB && DB.MAX_TAGS) || 3;
   const MAX_TAPS = 1000; // firestore.rules の taps.size() <= 1000 制約と完全一致
@@ -593,15 +593,24 @@
     creatorTracks: [],
     creatorLoading: false,
     creatorSaving: false,
+    creatorDeleting: false,
+    creatorPolicyOpen: false,
+    creatorDeleteTargetId: null,
     creatorSearch: '',
     creatorFilter: 'all',
     expandedTrackId: null,
     creatorForm: {
+      editingTrackId: null,
+      originalYoutubeId: '',
+      originalIsPublic: true,
       title: '',
       artistName: '',
       artistOverridden: false,
       youtubeUrl: '',
+      durationInput: '3:00',
       note: '',
+      isPublic: true,
+      rightsConfirmed: false,
       selectedGenres: [],
       selectedMoods: []
     },
@@ -4022,17 +4031,234 @@
     }).join('');
   }
 
+  /* ---- Creator Helpers: Duration Parser, Policy Panel, Preview & Delete Modals (v35) ---- */
+  function parseCreatorDurationInput(raw) {
+    const s = String(raw == null ? '' : raw).trim();
+    if (!s) return 180;
+    const mmss = s.match(/^(\d{1,2})\s*[:：]\s*(\d{1,2})$/);
+    if (mmss) {
+      const m = Number(mmss[1]);
+      const sec = Number(mmss[2]);
+      if (Number.isFinite(m) && Number.isFinite(sec) && sec < 60) {
+        return Math.max(1, Math.min(7200, m * 60 + sec));
+      }
+    }
+    const num = Number(s);
+    if (Number.isFinite(num) && num >= 1) {
+      return Math.max(1, Math.min(7200, Math.round(num)));
+    }
+    return null;
+  }
+
+  function formatDurationHintMeta(durSec) {
+    if (durSec == null) {
+      return { cls: 'err', text: '分:秒（例: 3:25）または秒数（例: 205）で入力してください' };
+    }
+    const mmss = fmtTime(durSec);
+    if (durSec > 360) {
+      return { cls: 'err', text: `⚠ ${mmss}（${durSec}秒）：6分超のため通常選出の対象外になります（90〜360秒推奨）` };
+    }
+    if (durSec < 90) {
+      return { cls: 'err', text: `⚠ ${mmss}（${durSec}秒）：90秒未満のため優先選出されにくくなります（90〜360秒推奨）` };
+    }
+    return { cls: 'ok', text: `✓ ${mmss}（${durSec}秒）：90〜360秒の通常選出対象です` };
+  }
+
+  function resetCreatorForm(options) {
+    const opts = options || {};
+    state.creatorForm = {
+      editingTrackId: null,
+      originalYoutubeId: '',
+      originalIsPublic: true,
+      title: '',
+      artistName: getDefaultArtistName(),
+      artistOverridden: false,
+      youtubeUrl: '',
+      durationInput: '3:00',
+      note: '',
+      isPublic: true,
+      rightsConfirmed: false,
+      selectedGenres: Array.isArray(opts.genres) ? opts.genres.slice(0, MAX_TAGS) : [],
+      selectedMoods: Array.isArray(opts.moods) ? opts.moods.slice(0, MAX_TAGS) : []
+    };
+  }
+
+  function renderCreatorPolicyPanelHtml() {
+    const open = !!state.creatorPolicyOpen;
+    return `
+      <div class="creator-box creator-policy-box">
+        <button type="button" class="creator-policy-toggle" data-action="toggle-creator-policy" aria-expanded="${open ? 'true' : 'false'}">
+          <span class="creator-policy-head-left">
+            <span class="creator-policy-title">配信の仕組み・今後の有料オプションについて</span>
+            <span class="creator-policy-pill">現在は全機能無料</span>
+          </span>
+          <span class="creator-policy-chevron">${open ? '閉じる ▴' : '詳しく見る ▾'}</span>
+        </button>
+
+        <div class="creator-policy-body ${open ? '' : 'is-collapsed'}">
+          <div class="creator-policy-section">
+            <h4>無料の基本利用（現在提供中）</h4>
+            <ul class="creator-policy-list">
+              <li><strong>楽曲の登録・編集・非公開／削除</strong>：いつでも自分の楽曲を管理できます。</li>
+              <li><strong>先入観ゼロの通常選出</strong>：聴く前〜再生中は再生数・登録者数・知名度を隠して届けるため、無名でも音そのもので評価されます。</li>
+              <li><strong>6分以下の公平な土俵</strong>：YouTubeで公開・埋め込み許可・90〜360秒の楽曲を対象に、リスナーの好みと段階配分で選出します。</li>
+            </ul>
+          </div>
+
+          <div class="creator-policy-section creator-policy-promise">
+            <h4>公平性の約束</h4>
+            <p>今後有料オプションを導入する場合でも、<strong>「通常選出の公平性」や「リスナーが刻んだ心の密度スコア」を課金で操作・優遇することは一切行いません。</strong></p>
+          </div>
+
+          <div class="creator-policy-section">
+            <h4>今後の有料オプション <span class="creator-policy-status-tag">準備中／検討中</span></h4>
+            <ul class="creator-policy-list">
+              <li><strong>詳細な反応レポート</strong>：秒数・展開ごとの反応傾向や過去比較などの深掘り分析（準備中）。</li>
+              <li><strong>別枠の試験配信ブースト</strong>：通常選出とは分離した試聴機会の提供。聴く前は先入観を防ぐため非表示とし、刻印後に「サポート配信枠」等と誠実に開示する設計を検討中です。</li>
+              <li><strong>登録枠・複数名義管理の拡張</strong>：複数プロジェクトやレーベル向けの管理機能（検討中）。</li>
+            </ul>
+          </div>
+
+          <div class="creator-policy-section">
+            <h4>配信対象条件 ＆ 公開後の管理ポリシー</h4>
+            <ul class="creator-policy-list">
+              <li><strong>配信条件</strong>：YouTubeで「公開」設定・埋め込み許可ON・90〜360秒、かつご自身のオリジナル曲または配信許可を得た楽曲。</li>
+              <li><strong>公開後の管理</strong>：登録後もいつでもメタ情報編集・非公開（選出の一時停止）・削除が可能です。非公開／削除した曲は以後の選出候補から即座に外れます（すでにリスナーが獲得した感性カードや記録は残る場合があります）。</li>
+            </ul>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  function openCreatorPreviewModal(trackDraft) {
+    const modal = document.getElementById('creatorPreviewModal');
+    const body = document.getElementById('creatorPreviewModalBody');
+    if (!modal || !body || !trackDraft) return;
+
+    const title = String(trackDraft.title || '').trim() || '（曲タイトル未入力）';
+    const artist = String(trackDraft.artistName || trackDraft.artist || '').trim() || getDefaultArtistName() || 'Unknown Artist';
+    const tags = Array.isArray(trackDraft.tags) && trackDraft.tags.length > 0
+      ? trackDraft.tags
+      : ['Electronic'];
+    const dur = Math.max(1, Number(trackDraft.duration) || 180);
+    const rawNote = String(trackDraft.note || '').trim();
+    const noteText = rawNote || 'クリエイターからのライナーノーツは未登録です。まずは音の手触りに耳を澄ませ、心が動いた瞬間を刻んでみてください。';
+    const primaryTag = tags[0];
+    const tagsHtml = tags.map((tg) => `<span class="letter-tag-pill"># ${esc(tg)}</span>`).join('');
+    const silSvg = buildSilhouetteSvg(getEnvelopeSilhouetteBins({ id: trackDraft.id || 'preview', duration: dur }), 'cr-prev');
+
+    body.innerHTML = `
+      <div class="overlay-badge">✉️ リスナー視点プレビュー</div>
+      <h3 class="overlay-title">封筒・手紙での見え方</h3>
+      <p class="creator-preview-note">
+        再生数・登録者数・投稿者ステータスは聴く前には一切表示されません（このプレビューは保存データに影響しません）。
+      </p>
+
+      <div class="creator-preview-env">
+        <div class="creator-preview-env-label">1. 開封前のブラインド封筒（曲名・歌手は伏せられます）</div>
+        <div class="env-blind-body" style="padding:0;">
+          <div class="env-silhouette" style="height:34px;">${silSvg}</div>
+          <div class="env-front-meta" style="margin-top:6px;">
+            <div style="min-width:0; flex:1;">
+              <div class="env-slot-title">✦ スパイス枠｜未知の出会い</div>
+              <span class="env-tag-pill"># ${esc(primaryTag)}</span>
+            </div>
+            <span class="env-tap-hint">封印をタップして開く</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="creator-preview-letter">
+        <div class="creator-preview-env-label">2. 開封後の手紙（レコード回転前）</div>
+        <div class="letter-origin-row" style="margin-bottom:6px;">
+          <span class="letter-duration-pill">⏱ 約 ${esc(fmtTimePadded(dur))}</span>
+        </div>
+        <h3 class="letter-title" style="margin:0 0 2px;">${esc(title)}</h3>
+        <p class="letter-artist" style="margin:0 0 8px;">${esc(artist)}</p>
+        <div class="letter-tags-row">${tagsHtml}</div>
+        <div class="letter-note-box ${rawNote ? '' : 'is-default-note'}" style="margin-top:8px;">${esc(noteText)}</div>
+      </div>
+
+      <div class="overlay-actions">
+        <button type="button" class="btn-ghost-full" data-action="close-creator-preview">プレビューを閉じる</button>
+      </div>
+    `;
+
+    modal.classList.add('open');
+    modal.setAttribute('aria-hidden', 'false');
+    pushOverlayHistory('creator-preview');
+  }
+
+  function closeCreatorPreviewModal(options) {
+    const opts = options || {};
+    const modal = document.getElementById('creatorPreviewModal');
+    if (!modal) return;
+    const wasOpen = modal.classList.contains('open');
+    modal.classList.remove('open');
+    modal.setAttribute('aria-hidden', 'true');
+    if (wasOpen && !opts.fromPopState && getOverlayHistoryState() === 'creator-preview') {
+      popOverlayHistoryIfNeeded();
+    }
+  }
+
+  function openCreatorDeleteModal(trackId) {
+    const track = state.creatorTracks.find((t) => t && t.id === trackId && state.user && t.ownerUid === state.user.uid);
+    const modal = document.getElementById('creatorDeleteModal');
+    const body = document.getElementById('creatorDeleteModalBody');
+    if (!track || !modal || !body) return;
+
+    state.creatorDeleteTargetId = track.id;
+    body.innerHTML = `
+      <div class="overlay-badge" style="color:#FCA5A5;">🗑 楽曲の削除確認</div>
+      <h3 class="overlay-title">この楽曲を削除しますか？</h3>
+      <div class="creator-delete-track-box">
+        <strong>${esc(track.title)}</strong>
+        <span>${esc(track.artistName || getDefaultArtistName())} ・ ⏱ ${fmtTime(track.duration || 180)}</span>
+      </div>
+      <p class="overlay-desc">
+        削除すると選出対象から外れ、クリエイター一覧からも消去されます。<br />
+        すでにリスナーが獲得した感性カードや記録は残る場合があります。一時的に配信を止めたい場合は「非公開にする」も利用できます。
+      </p>
+      <div class="overlay-actions">
+        <button type="button" class="btn-danger-full" data-action="confirm-delete-track" ${state.creatorDeleting ? 'disabled' : ''}>
+          ${state.creatorDeleting ? '削除中…' : 'この楽曲を削除する'}
+        </button>
+        <button type="button" class="btn-ghost-full" data-action="close-creator-delete">キャンセル</button>
+      </div>
+    `;
+    modal.classList.add('open');
+    modal.setAttribute('aria-hidden', 'false');
+    pushOverlayHistory('creator-delete');
+  }
+
+  function closeCreatorDeleteModal(options) {
+    const opts = options || {};
+    state.creatorDeleteTargetId = null;
+    const modal = document.getElementById('creatorDeleteModal');
+    if (!modal) return;
+    const wasOpen = modal.classList.contains('open');
+    modal.classList.remove('open');
+    modal.setAttribute('aria-hidden', 'true');
+    if (wasOpen && !opts.fromPopState && getOverlayHistoryState() === 'creator-delete') {
+      popOverlayHistoryIfNeeded();
+    }
+  }
+
   /* ---- Render Creator Studio ---- */
   function renderCreator() {
     const root = document.getElementById('creatorRoot');
     if (!root) return;
 
+    const policyHtml = renderCreatorPolicyPanelHtml();
+
     if (!state.user) {
       root.innerHTML = `
+        ${policyHtml}
         <div class="creator-box">
           <h3>クリエイタースタジオへログイン</h3>
           <p style="font-size:0.8rem; color:var(--text-sub); line-height:1.55; margin:0 0 14px;">
-            Googleアカウントでログインすると、アーティストプロフィールの設定、YouTube楽曲の登録、およびFirestore上の秒単位感情ヒートマップ分析が利用できます。
+            Googleアカウントでログインすると、アーティストプロフィールの設定、YouTube楽曲の登録・編集・公開切替、およびFirestore上の秒単位感情ヒートマップ分析が利用できます。
           </p>
           <button class="google-btn" data-action="creator-login" ${state.authBusy ? 'disabled' : ''}>
             ${state.authBusy ? 'Googleログイン処理中…' : 'Googleアカウントでログイン'}
@@ -4080,6 +4306,7 @@
       </div>
     `;
 
+    const isEditing = !!state.creatorForm.editingTrackId;
     const totalSelectedTags = state.creatorForm.selectedGenres.length + state.creatorForm.selectedMoods.length;
     const atTagLimit = totalSelectedTags >= MAX_TAGS;
 
@@ -4111,24 +4338,36 @@
     let ytHintText = 'YouTube URLから11文字の動画IDを自動抽出します';
     if (urlVal) {
       if (detectedYtId) {
-        ytHintClass = 'ok';
-        ytHintText = `✓ 動画IDを抽出しました: ${detectedYtId}`;
+        const replacedWarn = isEditing && state.creatorForm.originalYoutubeId && detectedYtId !== state.creatorForm.originalYoutubeId
+          ? '（⚠ 動画変更：過去の反応記録と別動画が混ざる可能性があります）'
+          : '';
+        ytHintClass = replacedWarn ? 'err' : 'ok';
+        ytHintText = `✓ 動画IDを抽出しました: ${detectedYtId}${replacedWarn}`;
       } else {
         ytHintClass = 'err';
         ytHintText = '有効なYouTube URL（watch?v= / youtu.be/ 等）を入力してください';
       }
     }
 
-    const boostCount = state.creatorTracks.filter((t) => t.boosted).length;
-    const filtered = state.creatorTracks.filter((t) => {
+    const parsedDur = parseCreatorDurationInput(state.creatorForm.durationInput);
+    const durHint = formatDurationHintMeta(parsedDur);
+
+    // 本人所有曲（ownerUid === currentUser.uid）のみ管理一覧に表示
+    const ownedTracks = state.creatorTracks.filter((t) => t && t.ownerUid === state.user.uid);
+    const boostCount = ownedTracks.filter((t) => t.boosted).length;
+    const filtered = ownedTracks.filter((t) => {
       const q = state.creatorSearch.trim().toLowerCase();
       const matchQ = !q
         || t.title.toLowerCase().includes(q)
         || t.genre.toLowerCase().includes(q)
         || (t.artistName || '').toLowerCase().includes(q);
+      const isPub = t.isPublic !== false;
+      const isOver6 = (Number(t.duration) || 180) > 360;
       const matchF = state.creatorFilter === 'all'
+        || (state.creatorFilter === 'public' && isPub)
+        || (state.creatorFilter === 'private' && !isPub)
         || (state.creatorFilter === 'boosted' && t.boosted)
-        || (state.creatorFilter === 'normal' && !t.boosted);
+        || (state.creatorFilter === 'ineligible' && (!isPub || isOver6));
       return matchQ && matchF;
     });
 
@@ -4136,8 +4375,11 @@
       ? `<div class="empty-state-box">Firestoreから楽曲と刻み集計を読み込み中…</div>`
       : filtered.map((t) => {
           const expanded = state.expandedTrackId === t.id;
-          const dur = t.duration || 180;
+          const dur = Number(t.duration) || 180;
           const ytId = t.youtubeId || extractYouTubeId(t.youtubeUrl) || '';
+          const thumbUrl = ytId ? `https://i.ytimg.com/vi/${ytId}/mqdefault.jpg` : '';
+          const isPub = t.isPublic !== false;
+          const isOwner = !!(state.user && t.ownerUid === state.user.uid);
           const hasKizamu = t.taps > 0;
           const svgHtml = buildDensitySvg(t.bins, {
             id: 'cr-' + t.id,
@@ -4157,20 +4399,45 @@
             ? `<div class="creator-tags-row">${t.tags.map((tg) => `<span class="creator-tag-pill">${esc(tg)}</span>`).join('')}</div>`
             : '';
 
+          const statusBadges = [
+            isPub
+              ? '<span class="cr-badge cr-badge-public">公開中</span>'
+              : '<span class="cr-badge cr-badge-private">非公開</span>',
+            `<span class="cr-badge cr-badge-dur">⏱ ${fmtTime(dur)}</span>`
+          ];
+          if (dur > 360) {
+            statusBadges.push('<span class="cr-badge cr-badge-warn">選出対象外（6分超）</span>');
+          } else if (dur < 90) {
+            statusBadges.push('<span class="cr-badge cr-badge-warn">推奨尺未満（90秒未満）</span>');
+          }
+
           return `
-            <div class="creator-track ${expanded ? 'expanded' : ''}">
+            <div class="creator-track ${expanded ? 'expanded' : ''} ${isPub ? '' : 'is-private'}">
               <div class="creator-track-head">
-                <div style="cursor:pointer; flex:1; min-width:0;" data-action="toggle-heatmap" data-id="${esc(t.id)}">
-                  <div class="creator-track-title">${esc(t.title)}</div>
-                  <div class="creator-track-sub">
-                    ${esc(t.artistName || profileArtistName || displayName)} ・ ログ ${t.logCount || 0}件 ・ ✦ ${t.taps || 0}刻み
+                <div class="creator-track-main" data-action="toggle-heatmap" data-id="${esc(t.id)}">
+                  ${thumbUrl ? `<img class="creator-track-thumb" src="${esc(thumbUrl)}" alt="" loading="lazy" />` : ''}
+                  <div style="flex:1; min-width:0;">
+                    <div class="creator-status-badges">${statusBadges.join('')}</div>
+                    <div class="creator-track-title">${esc(t.title)}</div>
+                    <div class="creator-track-sub">
+                      ${esc(t.artistName || profileArtistName || displayName)} ・ ログ ${t.logCount || 0}件 ・ ✦ ${t.taps || 0}刻み
+                    </div>
+                    ${tagsHtml}
                   </div>
-                  ${tagsHtml}
                 </div>
                 <button class="boost-toggle ${t.boosted ? 'on' : ''}" data-action="toggle-boost" data-id="${esc(t.id)}">
                   ${t.boosted ? '★ ブーストON' : '☆ 通常枠'}
                 </button>
               </div>
+              ${isOwner ? `
+                <div class="creator-action-row">
+                  <button type="button" class="cr-act-btn" data-action="edit-creator-track" data-id="${esc(t.id)}">✏️ 編集</button>
+                  <button type="button" class="cr-act-btn" data-action="toggle-track-visibility" data-id="${esc(t.id)}">${isPub ? '🙈 非公開にする' : '👁 公開に戻す'}</button>
+                  <button type="button" class="cr-act-btn" data-action="preview-creator-letter" data-id="${esc(t.id)}">✉️ 手紙プレビュー</button>
+                  <button type="button" class="cr-act-btn" data-action="clone-tags-new-track" data-id="${esc(t.id)}">🏷 タグ引継で新規</button>
+                  <button type="button" class="cr-act-btn cr-act-danger" data-action="request-delete-track" data-id="${esc(t.id)}">🗑 削除</button>
+                </div>
+              ` : ''}
               <div class="heatmap-drawer">
                 <div style="display:flex; justify-content:space-between; align-items:center; gap:6px; margin-bottom:4px;">
                   <span style="font-size:0.74rem; color:var(--text-sub);">秒単位 感情ヒートマップ（kizamu_logs集計）</span>
@@ -4197,19 +4464,31 @@
           `;
         }).join('');
 
-    const emptyTracksHtml = state.creatorTracks.length === 0
+    const emptyTracksHtml = ownedTracks.length === 0
       ? `<div class="empty-state-box">まだ登録された楽曲がありません。上のフォームから最初の1曲を登録してみましょう。</div>`
       : `<div class="empty-state-box">検索・フィルター条件に一致する楽曲がありません。</div>`;
 
+    const submitDisabled = state.creatorSaving || !state.creatorForm.rightsConfirmed;
+
     root.innerHTML = `
+      ${policyHtml}
       ${profileHtml}
 
-      <div class="creator-box">
-        <h3>新規楽曲の登録（YouTube埋め込み）</h3>
+      <div id="creatorFormBox" class="creator-box">
+        <h3>${isEditing ? '登録楽曲の編集' : '新規楽曲の登録（YouTube埋め込み）'}</h3>
+        ${isEditing ? `
+          <div class="creator-edit-banner">
+            <div>
+              <strong>編集中：${esc(state.creatorForm.title || '楽曲')}</strong>
+              <span>既存ドキュメントを維持して更新します</span>
+            </div>
+            <button type="button" class="btn-subtle-sm" data-action="cancel-edit-creator-track">編集を中止</button>
+          </div>
+        ` : ''}
         <div style="display:flex; flex-direction:column; gap:10px;">
           <div class="form-field-group">
             <label class="form-label" for="newTitle"><span>曲タイトル *</span></label>
-            <input id="newTitle" class="input-field" placeholder="例：Aurora Signal" value="${esc(state.creatorForm.title)}" />
+            <input id="newTitle" class="input-field" maxlength="120" placeholder="例：Aurora Signal" value="${esc(state.creatorForm.title)}" />
           </div>
 
           <div class="form-field-group">
@@ -4217,7 +4496,7 @@
               <span>アーティスト名</span>
               <span style="font-size:0.66rem;">プロフィールから自動セット（曲単位で変更可）</span>
             </label>
-            <input id="newArtist" class="input-field" placeholder="アーティスト名" value="${esc(state.creatorForm.artistOverridden ? state.creatorForm.artistName : getDefaultArtistName())}" />
+            <input id="newArtist" class="input-field" maxlength="80" placeholder="アーティスト名" value="${esc(state.creatorForm.artistOverridden ? state.creatorForm.artistName : getDefaultArtistName())}" />
           </div>
 
           <div class="form-field-group">
@@ -4244,18 +4523,48 @@
           </div>
 
           <div class="form-field-group">
-            <label class="form-label" for="newNote"><span>ひとことライナーノーツ（任意）</span></label>
-            <input id="newNote" class="input-field" placeholder="例：深夜のドライブに合う浮遊感ビート。45秒目の転調に注目。" value="${esc(state.creatorForm.note)}" />
+            <label class="form-label" for="newDuration">
+              <span>曲の長さ（目安：90〜360秒）</span>
+              <span style="font-size:0.66rem;">分:秒 または 秒数</span>
+            </label>
+            <div class="creator-dur-row">
+              <input id="newDuration" class="input-field" placeholder="例：3:25" value="${esc(state.creatorForm.durationInput)}" />
+            </div>
+            <div id="durationHint" class="yt-preview-hint ${durHint.cls}">${esc(durHint.text)}</div>
           </div>
 
-          <button class="google-btn" data-action="add-creator-track" ${state.creatorSaving ? 'disabled' : ''}>
-            ${state.creatorSaving ? 'Firestoreへ登録中…' : '楽曲を登録する（スパイス枠保証）'}
-          </button>
+          <div class="form-field-group">
+            <div class="form-label"><span>公開状態</span></div>
+            <div class="creator-vis-group">
+              <button type="button" class="creator-vis-btn ${state.creatorForm.isPublic ? 'active' : ''}" data-action="set-form-visibility" data-public="1">👁 公開中（選出対象）</button>
+              <button type="button" class="creator-vis-btn ${!state.creatorForm.isPublic ? 'active' : ''}" data-action="set-form-visibility" data-public="0">🙈 非公開（一時停止）</button>
+            </div>
+          </div>
+
+          <div class="form-field-group">
+            <label class="form-label" for="newNote"><span>短い雰囲気メモ（任意・300文字以内）</span></label>
+            <input id="newNote" class="input-field" maxlength="300" placeholder="例：雨上がりの夜道に合う静かなギターと余韻。" value="${esc(state.creatorForm.note)}" />
+            <div class="creator-note-guide">※再生数や「聴いてください」等の宣伝文言は含めず、曲の空気感を短く添えてください</div>
+          </div>
+
+          <label class="creator-rights-box">
+            <input type="checkbox" id="creatorRightsCheck" ${state.creatorForm.rightsConfirmed ? 'checked' : ''} />
+            <span>自身のオリジナル曲、または配信・埋め込み許可を得た楽曲であることを確認しました（必須）</span>
+          </label>
+
+          <div class="creator-form-actions">
+            <button type="button" class="creator-preview-btn" data-action="preview-form-letter">✉️ 手紙での見え方をプレビュー</button>
+            <button class="google-btn" data-action="add-creator-track" ${submitDisabled ? 'disabled' : ''}>
+              ${state.creatorSaving
+                ? (isEditing ? '変更を保存中…' : 'Firestoreへ登録中…')
+                : (isEditing ? '変更を保存する' : '楽曲を登録する')}
+            </button>
+          </div>
         </div>
       </div>
 
       <div class="creator-box">
-        <h3>登録楽曲の管理 ＆ 公平性ブースト上限</h3>
+        <h3>自分の登録楽曲の管理（${ownedTracks.length}曲）</h3>
         <div class="boost-meter">
           <div class="boost-meter-top">
             <span>ブースト適用中（1アーティスト上限${MAX_BOOST}曲）</span>
@@ -4268,10 +4577,12 @@
 
         <div class="filter-row">
           <input id="creatorSearchInput" class="input-field" placeholder="曲名・タグ・アーティストで検索..." value="${esc(state.creatorSearch)}" />
-          <select id="creatorFilterSelect" class="input-field" style="max-width:130px;">
-            <option value="all" ${state.creatorFilter === 'all' ? 'selected' : ''}>すべて (${state.creatorTracks.length})</option>
+          <select id="creatorFilterSelect" class="input-field" style="max-width:142px;">
+            <option value="all" ${state.creatorFilter === 'all' ? 'selected' : ''}>すべて (${ownedTracks.length})</option>
+            <option value="public" ${state.creatorFilter === 'public' ? 'selected' : ''}>公開中</option>
+            <option value="private" ${state.creatorFilter === 'private' ? 'selected' : ''}>非公開</option>
             <option value="boosted" ${state.creatorFilter === 'boosted' ? 'selected' : ''}>ブーストON</option>
-            <option value="normal" ${state.creatorFilter === 'normal' ? 'selected' : ''}>通常枠</option>
+            <option value="ineligible" ${state.creatorFilter === 'ineligible' ? 'selected' : ''}>対象外(6分超等)</option>
           </select>
         </div>
 
@@ -5397,7 +5708,16 @@
     }
   }
 
-  /* ---- Creator Track Creation ---- */
+  /* ---- Creator Track Creation & Edit / Visibility / Delete (v35) ---- */
+  function syncPublicTracksWithCreatorChanges() {
+    if (!state.user) return;
+    const ownedIds = new Set(state.creatorTracks.map((t) => t.id));
+    const others = (state.firestorePublicTracks || []).filter((t) => t && t.ownerUid !== state.user.uid && !ownedIds.has(t.id));
+    const myPublic = state.creatorTracks.filter((t) => t && t.ownerUid === state.user.uid && t.isPublic !== false);
+    state.firestorePublicTracks = myPublic.concat(others);
+    refreshDailyRecommendations();
+  }
+
   async function handleAddCreatorTrack() {
     if (!state.user || !DB || !DB.isAvailable()) {
       showToast('ログインが必要です');
@@ -5405,6 +5725,12 @@
     }
     if (state.creatorSaving) return;
 
+    if (!state.creatorForm.rightsConfirmed) {
+      showToast('権利確認チェックボックスにチェックを入れてください');
+      return;
+    }
+
+    const editingId = state.creatorForm.editingTrackId;
     const title = state.creatorForm.title.trim();
     const artistName = (state.creatorForm.artistOverridden
       ? state.creatorForm.artistName
@@ -5415,6 +5741,7 @@
     const genres = state.creatorForm.selectedGenres.slice();
     const moods = state.creatorForm.selectedMoods.slice();
     const tags = genres.concat(moods);
+    const duration = parseCreatorDurationInput(state.creatorForm.durationInput);
 
     if (!title) {
       showToast('曲タイトルを入力してください');
@@ -5433,42 +5760,217 @@
       showToast('有効なYouTube URL（11文字の動画ID）を入力してください');
       return;
     }
+    if (duration == null) {
+      showToast('曲の長さは「3:25」または秒数（例：205）で入力してください');
+      return;
+    }
+
+    // 編集時に別動画へ差し替える場合は混在リスクの確認アラートを表示
+    const youtubeIdChanged = !!(editingId && state.creatorForm.originalYoutubeId && youtubeId !== state.creatorForm.originalYoutubeId);
+    if (youtubeIdChanged) {
+      const ok = window.confirm(
+        'YouTube動画を別の動画へ差し替えると、過去の反応記録・感性カードと別動画のデータが混ざる可能性があります。このまま更新しますか？'
+      );
+      if (!ok) return;
+    }
+
+    if (duration > 360 || duration < 90) {
+      const msg = duration > 360
+        ? `曲の長さが ${fmtTime(duration)}（6分超）のため、通常選出の対象外になります。このまま保存しますか？`
+        : `曲の長さが ${fmtTime(duration)}（90秒未満）のため、通常選出されにくくなります。このまま保存しますか？`;
+      if (!window.confirm(msg)) return;
+    }
 
     state.creatorSaving = true;
     renderCreator();
 
     try {
-      const created = await DB.createTrack({
-        ownerUid: state.user.uid,
-        artistName,
-        title,
-        genres,
-        moods,
-        tags,
-        youtubeUrl: url,
-        youtubeId,
-        duration: 180,
-        note,
-        boosted: false
-      });
+      if (editingId) {
+        const target = state.creatorTracks.find((t) => t && t.id === editingId && t.ownerUid === state.user.uid);
+        if (!target) throw new Error('編集対象の楽曲が見つかりません');
 
-      state.creatorTracks.unshift(created);
-      state.creatorForm.title = '';
-      state.creatorForm.youtubeUrl = '';
-      state.creatorForm.note = '';
-      state.creatorForm.selectedGenres = [];
-      state.creatorForm.selectedMoods = [];
-      state.creatorForm.artistOverridden = false;
-      state.creatorForm.artistName = getDefaultArtistName();
+        const isPublicChanged = (state.creatorForm.isPublic !== state.creatorForm.originalIsPublic);
+        await DB.updateTrack(editingId, {
+          title,
+          artistName,
+          genres,
+          moods,
+          tags,
+          duration,
+          note,
+          youtubeUrl: url,
+          youtubeId,
+          youtubeIdChanged,
+          isPublic: state.creatorForm.isPublic,
+          isPublicChanged
+        });
 
-      showToast(`「${title}」をFirestoreに登録しました（動画ID: ${youtubeId}）`);
-      loadDailyTracksFromFirestore();
+        target.title = title;
+        target.artistName = artistName;
+        target.artist = artistName;
+        target.genres = genres;
+        target.moods = moods;
+        target.tags = tags;
+        target.genre = tags.join(' / ');
+        target.duration = duration;
+        target.note = note;
+        target.isPublic = state.creatorForm.isPublic;
+        if (youtubeIdChanged) {
+          target.youtubeId = youtubeId;
+          target.youtubeUrl = `https://www.youtube.com/watch?v=${youtubeId}`;
+        }
+
+        resetCreatorForm();
+        showToast(`「${title}」を更新しました`);
+        syncPublicTracksWithCreatorChanges();
+      } else {
+        const created = await DB.createTrack({
+          ownerUid: state.user.uid,
+          artistName,
+          title,
+          genres,
+          moods,
+          tags,
+          youtubeUrl: url,
+          youtubeId,
+          duration,
+          note,
+          isPublic: state.creatorForm.isPublic,
+          boosted: false
+        });
+
+        state.creatorTracks.unshift(created);
+        resetCreatorForm();
+
+        showToast(`「${title}」をFirestoreに登録しました（動画ID: ${youtubeId}）`);
+        syncPublicTracksWithCreatorChanges();
+      }
     } catch (err) {
-      console.error('[Creator] Create track failed:', err);
-      showToast(err && err.message ? err.message : '楽曲の登録に失敗しました');
+      console.error('[Creator] Save track failed:', err);
+      const code = err && err.code ? String(err.code) : '';
+      if (code === 'permission-denied') {
+        showToast('権限エラー：最新の firestore.rules をFirebaseへ反映後に再試行してください');
+      } else {
+        showToast(err && err.message ? err.message : '楽曲の保存に失敗しました');
+      }
     } finally {
       state.creatorSaving = false;
       renderCreator();
+    }
+  }
+
+  function handleStartEditCreatorTrack(trackId) {
+    if (!state.user) return;
+    const t = state.creatorTracks.find((x) => x && x.id === trackId && x.ownerUid === state.user.uid);
+    if (!t) return;
+
+    const genres = Array.isArray(t.genres) && t.genres.length > 0
+      ? t.genres.filter((g) => GENRE_TAGS.includes(g))
+      : (t.tags || []).filter((g) => GENRE_TAGS.includes(g));
+    const moods = Array.isArray(t.moods) && t.moods.length > 0
+      ? t.moods.filter((m) => MOOD_TAGS.includes(m))
+      : (t.tags || []).filter((m) => MOOD_TAGS.includes(m));
+    const isPub = t.isPublic !== false;
+
+    state.creatorForm = {
+      editingTrackId: t.id,
+      originalYoutubeId: t.youtubeId || '',
+      originalIsPublic: isPub,
+      title: t.title || '',
+      artistName: t.artistName || getDefaultArtistName(),
+      artistOverridden: true,
+      youtubeUrl: t.youtubeUrl || (t.youtubeId ? `https://www.youtube.com/watch?v=${t.youtubeId}` : ''),
+      durationInput: fmtTime(t.duration || 180),
+      note: t.note || '',
+      isPublic: isPub,
+      rightsConfirmed: true,
+      selectedGenres: genres.slice(0, MAX_TAGS),
+      selectedMoods: moods.slice(0, Math.max(0, MAX_TAGS - genres.length))
+    };
+
+    renderCreator();
+    const box = document.getElementById('creatorFormBox');
+    if (box && typeof box.scrollIntoView === 'function') {
+      box.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+  }
+
+  function handleCloneTagsForNewTrack(trackId) {
+    if (!state.user) return;
+    const t = state.creatorTracks.find((x) => x && x.id === trackId && x.ownerUid === state.user.uid);
+    if (!t) return;
+
+    const genres = (Array.isArray(t.genres) && t.genres.length > 0 ? t.genres : (t.tags || []))
+      .filter((g) => GENRE_TAGS.includes(g))
+      .slice(0, MAX_TAGS);
+    const moods = (Array.isArray(t.moods) && t.moods.length > 0 ? t.moods : (t.tags || []))
+      .filter((m) => MOOD_TAGS.includes(m))
+      .slice(0, Math.max(0, MAX_TAGS - genres.length));
+
+    resetCreatorForm({ genres, moods });
+    renderCreator();
+    showToast(`「${t.title}」のタグを引き継ぎました`);
+    const box = document.getElementById('creatorFormBox');
+    if (box && typeof box.scrollIntoView === 'function') {
+      box.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+  }
+
+  async function handleToggleTrackVisibility(trackId) {
+    if (!state.user || !DB || !DB.isAvailable()) return;
+    const track = state.creatorTracks.find((t) => t && t.id === trackId && t.ownerUid === state.user.uid);
+    if (!track) return;
+
+    const prevPublic = track.isPublic !== false;
+    const nextPublic = !prevPublic;
+    track.isPublic = nextPublic;
+    renderCreator();
+
+    try {
+      await DB.updateTrackVisibility(track.id, nextPublic);
+      showToast(nextPublic ? `「${track.title}」を公開に戻しました` : `「${track.title}」を非公開（一時停止）にしました`);
+      syncPublicTracksWithCreatorChanges();
+    } catch (err) {
+      console.error('[Creator] Visibility toggle failed:', err);
+      track.isPublic = prevPublic;
+      renderCreator();
+      const code = err && err.code ? String(err.code) : '';
+      showToast(code === 'permission-denied'
+        ? '権限エラー：最新の firestore.rules をFirebaseへ反映後に再試行してください'
+        : '公開状態の切替に失敗しました');
+    }
+  }
+
+  async function handleConfirmDeleteTrack() {
+    if (!state.user || !DB || !DB.isAvailable() || state.creatorDeleting) return;
+    const trackId = state.creatorDeleteTargetId;
+    const track = state.creatorTracks.find((t) => t && t.id === trackId && t.ownerUid === state.user.uid);
+    if (!track) {
+      closeCreatorDeleteModal();
+      return;
+    }
+
+    state.creatorDeleting = true;
+    openCreatorDeleteModal(trackId);
+
+    try {
+      await DB.deleteTrack(track.id);
+      state.creatorTracks = state.creatorTracks.filter((t) => t && t.id !== track.id);
+      if (state.creatorForm.editingTrackId === track.id) {
+        resetCreatorForm();
+      }
+      if (state.expandedTrackId === track.id) {
+        state.expandedTrackId = null;
+      }
+      closeCreatorDeleteModal();
+      renderCreator();
+      syncPublicTracksWithCreatorChanges();
+      showToast(`「${track.title}」を削除しました`);
+    } catch (err) {
+      console.error('[Creator] Delete track failed:', err);
+      showToast('楽曲の削除に失敗しました');
+    } finally {
+      state.creatorDeleting = false;
     }
   }
 
@@ -5600,6 +6102,18 @@
       return;
     }
 
+    const creatorDeleteModal = document.getElementById('creatorDeleteModal');
+    if (creatorDeleteModal && creatorDeleteModal.classList.contains('open')) {
+      closeCreatorDeleteModal({ fromPopState: true });
+      return;
+    }
+
+    const creatorPreviewModal = document.getElementById('creatorPreviewModal');
+    if (creatorPreviewModal && creatorPreviewModal.classList.contains('open')) {
+      closeCreatorPreviewModal({ fromPopState: true });
+      return;
+    }
+
     const onboardingModal = document.getElementById('onboardingModal');
     if (onboardingModal && onboardingModal.classList.contains('open')) {
       closeOnboardingModal({ fromPopState: true });
@@ -5641,6 +6155,16 @@
 
   document.addEventListener('keydown', (e) => {
     if (e.key !== 'Escape') return;
+    const creatorDeleteModal = document.getElementById('creatorDeleteModal');
+    if (creatorDeleteModal && creatorDeleteModal.classList.contains('open')) {
+      closeCreatorDeleteModal();
+      return;
+    }
+    const creatorPreviewModal = document.getElementById('creatorPreviewModal');
+    if (creatorPreviewModal && creatorPreviewModal.classList.contains('open')) {
+      closeCreatorPreviewModal();
+      return;
+    }
     const onboardingModal = document.getElementById('onboardingModal');
     if (onboardingModal && onboardingModal.classList.contains('open')) {
       closeOnboardingModal();
@@ -5701,6 +6225,14 @@
     }
     if (e.target && e.target.id === 'accountModal') {
       closeAccountModal();
+      return;
+    }
+    if (e.target && e.target.id === 'creatorPreviewModal') {
+      closeCreatorPreviewModal();
+      return;
+    }
+    if (e.target && e.target.id === 'creatorDeleteModal') {
+      closeCreatorDeleteModal();
       return;
     }
     if (e.target && e.target.id === 'onboardingModal') {
@@ -6152,7 +6684,67 @@
       return;
     }
 
-    /* ---- Creator Tag Picker & Tracks ---- */
+    /* ---- Creator Tag Picker, Policy & Track Management (v35) ---- */
+    if (action === 'toggle-creator-policy') {
+      state.creatorPolicyOpen = !state.creatorPolicyOpen;
+      renderCreator();
+      return;
+    }
+    if (action === 'set-form-visibility') {
+      state.creatorForm.isPublic = target.dataset.public === '1';
+      renderCreator();
+      return;
+    }
+    if (action === 'cancel-edit-creator-track') {
+      resetCreatorForm();
+      renderCreator();
+      return;
+    }
+    if (action === 'edit-creator-track') {
+      handleStartEditCreatorTrack(target.dataset.id);
+      return;
+    }
+    if (action === 'clone-tags-new-track') {
+      handleCloneTagsForNewTrack(target.dataset.id);
+      return;
+    }
+    if (action === 'toggle-track-visibility') {
+      handleToggleTrackVisibility(target.dataset.id);
+      return;
+    }
+    if (action === 'request-delete-track') {
+      openCreatorDeleteModal(target.dataset.id);
+      return;
+    }
+    if (action === 'confirm-delete-track') {
+      handleConfirmDeleteTrack();
+      return;
+    }
+    if (action === 'close-creator-delete') {
+      closeCreatorDeleteModal();
+      return;
+    }
+    if (action === 'preview-creator-letter') {
+      const t = state.creatorTracks.find((x) => x && x.id === target.dataset.id);
+      if (t) openCreatorPreviewModal(t);
+      return;
+    }
+    if (action === 'preview-form-letter') {
+      const tags = state.creatorForm.selectedGenres.concat(state.creatorForm.selectedMoods);
+      openCreatorPreviewModal({
+        id: state.creatorForm.editingTrackId || 'form-preview',
+        title: state.creatorForm.title,
+        artistName: state.creatorForm.artistOverridden ? state.creatorForm.artistName : getDefaultArtistName(),
+        tags,
+        duration: parseCreatorDurationInput(state.creatorForm.durationInput) || 180,
+        note: state.creatorForm.note
+      });
+      return;
+    }
+    if (action === 'close-creator-preview') {
+      closeCreatorPreviewModal();
+      return;
+    }
     if (action === 'toggle-tag') {
       const group = target.dataset.group;
       const tag = target.dataset.tag;
@@ -6214,6 +6806,16 @@
       state.creatorForm.note = e.target.value;
       return;
     }
+    if (id === 'newDuration') {
+      state.creatorForm.durationInput = e.target.value;
+      const hintEl = document.getElementById('durationHint');
+      if (hintEl) {
+        const meta = formatDurationHintMeta(parseCreatorDurationInput(e.target.value));
+        hintEl.className = 'yt-preview-hint ' + meta.cls;
+        hintEl.textContent = meta.text;
+      }
+      return;
+    }
     if (id === 'newUrl') {
       state.creatorForm.youtubeUrl = e.target.value;
       const hint = document.getElementById('ytUrlHint');
@@ -6245,9 +6847,18 @@
   });
 
   document.addEventListener('change', (e) => {
-    if (e.target && e.target.id === 'creatorFilterSelect') {
+    if (!e.target) return;
+    if (e.target.id === 'creatorFilterSelect') {
       state.creatorFilter = e.target.value;
       renderCreator();
+      return;
+    }
+    if (e.target.id === 'creatorRightsCheck') {
+      state.creatorForm.rightsConfirmed = !!e.target.checked;
+      const submitBtn = document.querySelector('#creatorFormBox [data-action="add-creator-track"]');
+      if (submitBtn) {
+        submitBtn.disabled = state.creatorSaving || !state.creatorForm.rightsConfirmed;
+      }
     }
   });
 

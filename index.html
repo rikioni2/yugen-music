@@ -24,7 +24,7 @@
       <div class="header-top">
         <div class="brand-group">
           <div class="brand-title"><span class="brand-dot"></span>有限ミュージック</div>
-          <button type="button" id="headerVersionBtn" class="header-ver-btn" data-action="check-app-update" title="現在のバージョン・更新チェック">v34</button>
+          <button type="button" id="headerVersionBtn" class="header-ver-btn" data-action="check-app-update" title="現在のバージョン・更新チェック">v35</button>
           <button type="button" id="headerGuideBtn" class="header-guide-btn" data-action="open-onboarding" aria-label="はじめての有限ミュージックガイドを開く" title="遊び方ガイド">?</button>
         </div>
         <div id="headerAuthArea" class="header-auth-area">
@@ -107,7 +107,7 @@
       <section id="view-creator" class="view-section">
         <div class="section-intro">
           <h2>クリエイタースタジオ</h2>
-          <p>YouTube楽曲の登録と秒単位の感情ヒートマップ分析。ブーストは公平性のため20曲上限です。</p>
+          <p>YouTube楽曲の登録・編集・公開管理と秒単位の感情ヒートマップ分析。先入観のない公平な土俵で届きます。</p>
         </div>
         <div id="creatorRoot"></div>
       </section>
@@ -117,7 +117,7 @@
       <button type="button" id="pwaInstallBtn" class="pwa-install-btn" data-action="pwa-install">
         ＋ ホーム画面に追加
       </button>
-      <span id="appVersionBadge" class="app-version-text">YUGEN MUSIC v34</span>
+      <span id="appVersionBadge" class="app-version-text">YUGEN MUSIC v35</span>
     </footer>
 
     <nav class="bottom-nav">
@@ -240,6 +240,16 @@
         <button type="button" class="btn-ghost-full" data-action="close-install-guide">閉じる</button>
       </div>
     </div>
+  </div>
+
+  <!-- Creator Letter Preview Modal (Read-only, zero side effects) -->
+  <div id="creatorPreviewModal" class="overlay-modal" aria-hidden="true" role="dialog" aria-label="手紙での見え方プレビュー">
+    <div id="creatorPreviewModalBody" class="overlay-sheet creator-preview-sheet"></div>
+  </div>
+
+  <!-- Creator 2-Step Track Delete Confirmation Modal -->
+  <div id="creatorDeleteModal" class="overlay-modal" aria-hidden="true" role="dialog" aria-label="楽曲の削除確認">
+    <div id="creatorDeleteModalBody" class="overlay-sheet creator-delete-sheet"></div>
   </div>
 
   <div id="toast" class="toast"></div>

@@ -4744,3 +4744,353 @@ body.theme-calm .reveal-tier-box.reveal-tier-famous {
     display: none;
   }
 }
+
+/* =========================================================
+   v35: クリエイター管理（編集・非公開・削除・手紙プレビュー・料金方針パネル）
+   ========================================================= */
+.creator-policy-box {
+  border-color: rgba(212, 175, 55, 0.36);
+}
+.creator-policy-toggle {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  border: none;
+  background: transparent;
+  color: var(--text);
+  padding: 0;
+  cursor: pointer;
+  text-align: left;
+}
+.creator-policy-head-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.creator-policy-title {
+  font-size: 0.88rem;
+  font-weight: 800;
+  color: var(--text);
+}
+.creator-policy-pill {
+  font-size: 0.64rem;
+  font-weight: 800;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgba(52, 211, 153, 0.16);
+  color: #6EE7B7;
+  border: 1px solid rgba(110, 231, 183, 0.38);
+  white-space: nowrap;
+}
+.creator-policy-chevron {
+  font-size: 0.78rem;
+  color: var(--text-sub);
+  flex-shrink: 0;
+}
+.creator-policy-body {
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.creator-policy-body.is-collapsed {
+  display: none;
+}
+.creator-policy-section {
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 10px 12px;
+}
+.creator-policy-section h4 {
+  margin: 0 0 6px;
+  font-size: 0.78rem;
+  font-weight: 800;
+  color: var(--accent);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.creator-policy-list {
+  margin: 0;
+  padding-left: 16px;
+  font-size: 0.74rem;
+  line-height: 1.58;
+  color: var(--text-sub);
+}
+.creator-policy-list li {
+  margin-bottom: 3px;
+}
+.creator-policy-list strong {
+  color: var(--text);
+}
+.creator-policy-promise {
+  border-color: rgba(110, 231, 183, 0.35);
+  background: rgba(16, 185, 129, 0.08);
+}
+.creator-policy-promise p {
+  margin: 0;
+  font-size: 0.74rem;
+  line-height: 1.55;
+  color: #D1FAE5;
+}
+.creator-policy-status-tag {
+  font-size: 0.62rem;
+  font-weight: 800;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: rgba(212, 175, 55, 0.16);
+  color: #F3D179;
+  border: 1px solid rgba(212, 175, 55, 0.38);
+}
+
+.creator-edit-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 9px 11px;
+  border-radius: 11px;
+  background: rgba(212, 175, 55, 0.14);
+  border: 1px solid rgba(212, 175, 55, 0.45);
+  font-size: 0.75rem;
+  color: #FEF3C7;
+  margin-bottom: 10px;
+}
+.creator-edit-banner strong {
+  display: block;
+  font-size: 0.78rem;
+}
+.creator-note-guide {
+  font-size: 0.69rem;
+  line-height: 1.45;
+  color: var(--text-sub);
+  margin-top: 2px;
+}
+.creator-dur-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.creator-dur-row .input-field {
+  max-width: 140px;
+}
+.creator-vis-group {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+.creator-vis-btn {
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--text-sub);
+  border-radius: 10px;
+  padding: 9px 10px;
+  font-size: 0.75rem;
+  font-weight: 700;
+  cursor: pointer;
+  transition: border-color 0.16s ease, background 0.16s ease, color 0.16s ease;
+}
+.creator-vis-btn.active {
+  border-color: var(--accent);
+  background: rgba(212, 175, 55, 0.16);
+  color: var(--text);
+}
+.creator-rights-box {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  padding: 10px 11px;
+  border-radius: 11px;
+  border: 1px solid var(--border);
+  background: rgba(255, 255, 255, 0.03);
+  font-size: 0.74rem;
+  line-height: 1.5;
+  color: var(--text);
+  cursor: pointer;
+}
+.creator-rights-box input[type="checkbox"] {
+  margin-top: 2px;
+  width: 16px;
+  height: 16px;
+  accent-color: var(--accent);
+  flex-shrink: 0;
+  cursor: pointer;
+}
+.creator-form-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 2px;
+}
+.creator-preview-btn {
+  width: 100%;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--text);
+  border-radius: 12px;
+  padding: 10px 14px;
+  font-size: 0.78rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+/* 登録曲一覧（サムネイル・状態バッジ・管理アクション） */
+.creator-track.is-private {
+  opacity: 0.78;
+  border-style: dashed;
+}
+.creator-track-main {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  flex: 1;
+  min-width: 0;
+  cursor: pointer;
+}
+.creator-track-thumb {
+  width: 64px;
+  height: 36px;
+  border-radius: 7px;
+  object-fit: cover;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid var(--border);
+  flex-shrink: 0;
+  margin-top: 2px;
+}
+.creator-status-badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-bottom: 4px;
+}
+.cr-badge {
+  font-size: 0.62rem;
+  font-weight: 800;
+  padding: 2px 7px;
+  border-radius: 999px;
+  white-space: nowrap;
+}
+.cr-badge-public {
+  background: rgba(16, 185, 129, 0.18);
+  color: #6EE7B7;
+  border: 1px solid rgba(110, 231, 183, 0.42);
+}
+.cr-badge-private {
+  background: rgba(148, 163, 184, 0.16);
+  color: #CBD5E1;
+  border: 1px solid rgba(148, 163, 184, 0.36);
+}
+.cr-badge-warn {
+  background: rgba(245, 158, 11, 0.18);
+  color: #FCD34D;
+  border: 1px solid rgba(252, 211, 77, 0.45);
+}
+.cr-badge-dur {
+  background: rgba(255, 255, 255, 0.06);
+  color: var(--text-sub);
+  border: 1px solid var(--border);
+}
+.creator-action-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid rgba(255, 255, 255, 0.07);
+}
+.cr-act-btn {
+  border: 1px solid var(--border);
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--text);
+  border-radius: 8px;
+  padding: 5px 9px;
+  font-size: 0.69rem;
+  font-weight: 700;
+  cursor: pointer;
+  transition: background 0.14s ease, border-color 0.14s ease;
+}
+.cr-act-btn:hover {
+  border-color: var(--accent);
+  background: rgba(212, 175, 55, 0.12);
+}
+.cr-act-btn.cr-act-danger {
+  color: #FCA5A5;
+  border-color: rgba(248, 113, 113, 0.36);
+}
+.cr-act-btn.cr-act-danger:hover {
+  background: rgba(239, 68, 68, 0.18);
+  border-color: rgba(248, 113, 113, 0.72);
+}
+
+/* 手紙プレビュー＆削除確認モーダル */
+.creator-preview-sheet {
+  max-width: 390px;
+  text-align: left;
+}
+.creator-preview-note {
+  font-size: 0.71rem;
+  line-height: 1.5;
+  color: var(--text-sub);
+  margin: 0 0 10px;
+}
+.creator-preview-env {
+  border-radius: 14px;
+  padding: 12px 13px;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  margin-bottom: 12px;
+}
+.creator-preview-env-label {
+  font-size: 0.64rem;
+  font-weight: 800;
+  color: var(--accent);
+  margin-bottom: 6px;
+}
+.creator-preview-letter {
+  border-radius: 16px;
+  padding: 14px;
+  border: 1px solid rgba(212, 175, 55, 0.38);
+  background: var(--surface);
+  margin-bottom: 14px;
+}
+.creator-delete-sheet {
+  max-width: 370px;
+  text-align: left;
+}
+.creator-delete-track-box {
+  padding: 10px 12px;
+  border-radius: 11px;
+  background: rgba(239, 68, 68, 0.1);
+  border: 1px solid rgba(248, 113, 113, 0.38);
+  margin: 10px 0 12px;
+}
+.creator-delete-track-box strong {
+  display: block;
+  font-size: 0.88rem;
+  color: var(--text);
+}
+.creator-delete-track-box span {
+  font-size: 0.72rem;
+  color: var(--text-sub);
+}
+.btn-danger-full {
+  width: 100%;
+  border: 1px solid rgba(248, 113, 113, 0.65);
+  border-radius: 12px;
+  padding: 12px 14px;
+  font-size: 0.84rem;
+  font-weight: 800;
+  color: #FFFFFF;
+  background: linear-gradient(135deg, #DC2626, #B91C1C);
+  cursor: pointer;
+}
+.btn-danger-full:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
