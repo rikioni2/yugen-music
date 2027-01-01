@@ -1,4 +1,4 @@
-const CACHE_NAME = 'yugen-music-v33';
+const CACHE_NAME = 'yugen-music-v34';
 const ASSETS = [
   '/',
   '/index.html',
@@ -15,6 +15,8 @@ const ASSETS = [
   '/js/app.js',
   '/sounds/futuristic-open.mp3',
   '/sounds/futuristic-close.mp3',
+  '/assets/sfx/stamp-don.mp3',
+  '/assets/sfx/gem-pickaxe.mp3',
   '/icons/icon-192.png',
   '/icons/icon-512.png',
   '/icons/icon-192-maskable.png',

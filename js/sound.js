@@ -4,6 +4,7 @@ window.YugenSound = (function () {
   let openBoostBus = null;
   let stampBoostBus = null;
   let mailboxBoostBus = null;
+  let customSfxBus = null;
   let delayNode = null;
   let demoTimer = null;
   let kizamuSacred = true;
@@ -12,6 +13,23 @@ window.YugenSound = (function () {
   let activeMailboxSources = [];
   let activeMailboxNodes = [];
   let activeMailboxTimers = [];
+
+  // v34: カスタムMP3効果音（Web Audio API AudioBuffer 低遅延再生・1行微調整用ゲイン定数）
+  const CUSTOM_SFX_PATHS = {
+    stampDon: '/assets/sfx/stamp-don.mp3',
+    gemPickaxe: '/assets/sfx/gem-pickaxe.mp3'
+  };
+  const CUSTOM_SFX_GAIN = {
+    stampDon: 1.45,        // 刻印「ドン！」（押印着弾 1040ms）
+    gemPickaxeDrop: 0.88,  // 2:00 原石落下開始（YouTube再生中でも驚かせず気づける音量）
+    gemPickaxePlate: 1.18  // 刻印後 1400ms 原石プレート浮上（「ドン！→カンッ！」2ビート）
+  };
+  const customSfxRaw = { stampDon: null, gemPickaxe: null };
+  const customSfxFetchPromises = { stampDon: null, gemPickaxe: null };
+  const customSfxDecoded = { stampDon: null, gemPickaxe: null };
+  const customSfxDecodePromises = { stampDon: null, gemPickaxe: null };
+  const customSfxActive = { stampDon: [], gemPickaxe: [] };
+  const customSfxLastPlayMs = { stampDon: 0, gemPickaxe: 0 };
 
   // MP3効果音のプリロード（近未来テーマ用）
   const mp3Bank = {
@@ -108,6 +126,19 @@ window.YugenSound = (function () {
         mailboxBoostBus.gain.value = 1.45;
         mailboxBoostBus.connect(mailboxLimiter);
         mailboxLimiter.connect(ctx.destination);
+
+        // v34: カスタムMP3効果音専用リミッター経路（master/comp非経由・既存バスとは完全独立）
+        const customSfxLimiter = ctx.createDynamicsCompressor();
+        customSfxLimiter.threshold.value = -3;
+        customSfxLimiter.knee.value = 4;
+        customSfxLimiter.ratio.value = 12;
+        customSfxLimiter.attack.value = 0.002;
+        customSfxLimiter.release.value = 0.06;
+
+        customSfxBus = ctx.createGain();
+        customSfxBus.gain.value = 1.0;
+        customSfxBus.connect(customSfxLimiter);
+        customSfxLimiter.connect(ctx.destination);
       }
       if (ctx.state === 'suspended') {
         ctx.resume().catch(() => {});
@@ -130,10 +161,154 @@ window.YugenSound = (function () {
       src.connect(ac.destination);
       src.start(0);
     } catch (_) {}
+    preloadCustomSfx();
   }
   window.addEventListener('pointerdown', unlockAudio, { once: true, passive: true });
   window.addEventListener('touchstart', unlockAudio, { once: true, passive: true });
   window.addEventListener('keydown', unlockAudio, { once: true, passive: true });
+
+  /* ---- v34: Web Audio API MP3 SFX ローダー・先頭無音トリム・低遅延再生 ---- */
+  function detectLeadingSilenceSec(audioBuffer) {
+    if (!audioBuffer || !audioBuffer.numberOfChannels || !audioBuffer.length) return 0;
+    const threshold = 0.008;
+    const sr = audioBuffer.sampleRate || 44100;
+    const len = audioBuffer.length;
+    const chCount = audioBuffer.numberOfChannels;
+    let firstIdx = len;
+
+    for (let ch = 0; ch < chCount; ch++) {
+      const data = audioBuffer.getChannelData(ch);
+      for (let i = 0; i < Math.min(len, firstIdx); i++) {
+        if (Math.abs(data[i]) >= threshold) {
+          firstIdx = i;
+          break;
+        }
+      }
+    }
+    if (firstIdx >= len) return 0;
+    const rawSec = firstIdx / sr;
+    // アタック頭を切らないよう 2ms の安全余白を残し、最大 0.35 秒までトリム
+    const maxTrim = Math.min(0.35, (audioBuffer.duration || 0) * 0.4);
+    return Math.max(0, Math.min(maxTrim, rawSec - 0.002));
+  }
+
+  function fetchCustomSfxRaw(key) {
+    const url = CUSTOM_SFX_PATHS[key];
+    if (!url || typeof fetch !== 'function') return Promise.resolve(null);
+    if (customSfxRaw[key]) return Promise.resolve(customSfxRaw[key]);
+    if (customSfxFetchPromises[key]) return customSfxFetchPromises[key];
+
+    customSfxFetchPromises[key] = fetch(url)
+      .then((res) => (res && res.ok ? res.arrayBuffer() : null))
+      .then((ab) => {
+        if (ab && ab.byteLength > 0) {
+          customSfxRaw[key] = ab;
+          return ab;
+        }
+        return null;
+      })
+      .catch(() => null)
+      .finally(() => {
+        customSfxFetchPromises[key] = null;
+      });
+    return customSfxFetchPromises[key];
+  }
+
+  function ensureCustomSfxDecoded(key, ac) {
+    if (customSfxDecoded[key]) return Promise.resolve(customSfxDecoded[key]);
+    const targetAc = ac || ctx;
+    if (!targetAc) {
+      fetchCustomSfxRaw(key);
+      return Promise.resolve(null);
+    }
+    if (customSfxDecodePromises[key]) return customSfxDecodePromises[key];
+
+    customSfxDecodePromises[key] = fetchCustomSfxRaw(key)
+      .then((raw) => {
+        if (!raw) return null;
+        const copy = raw.slice(0);
+        return targetAc.decodeAudioData(copy);
+      })
+      .then((audioBuffer) => {
+        if (!audioBuffer) return null;
+        const entry = {
+          buffer: audioBuffer,
+          startOffset: detectLeadingSilenceSec(audioBuffer)
+        };
+        customSfxDecoded[key] = entry;
+        return entry;
+      })
+      .catch(() => null)
+      .finally(() => {
+        customSfxDecodePromises[key] = null;
+      });
+    return customSfxDecodePromises[key];
+  }
+
+  function preloadCustomSfx() {
+    const ac = ctx || null;
+    ['stampDon', 'gemPickaxe'].forEach((key) => {
+      if (ac) {
+        ensureCustomSfxDecoded(key, ac);
+      } else {
+        fetchCustomSfxRaw(key);
+      }
+    });
+  }
+  // 起動時に ArrayBuffer のみ先行取得しておき、初回タップで即時デコード可能にする
+  preloadCustomSfx();
+
+  function stopCustomSfx(targetKey) {
+    const keys = targetKey ? [targetKey] : Object.keys(customSfxActive);
+    keys.forEach((key) => {
+      const list = customSfxActive[key];
+      if (!Array.isArray(list) || list.length === 0) return;
+      customSfxActive[key] = [];
+      list.forEach((voice) => {
+        try {
+          if (voice.gain && voice.ac) {
+            const now = voice.ac.currentTime;
+            voice.gain.gain.cancelScheduledValues(now);
+            voice.gain.gain.setValueAtTime(Math.max(0.0001, voice.gain.gain.value || 0.0001), now);
+            voice.gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.018);
+          }
+        } catch (_) {}
+        try { voice.source.stop((voice.ac ? voice.ac.currentTime : 0) + 0.022); } catch (_) {
+          try { voice.source.stop(); } catch (__) {}
+        }
+      });
+    });
+  }
+
+  function playDecodedCustomSfx(ac, key, entry, gainVal) {
+    if (!kizamuSacred || !ac || !entry || !entry.buffer) return false;
+    try {
+      stopCustomSfx(key);
+      const now = ac.currentTime;
+      const src = ac.createBufferSource();
+      src.buffer = entry.buffer;
+      const g = ac.createGain();
+      const targetGain = Math.max(0.001, Number(gainVal) || 1.0);
+      g.gain.setValueAtTime(targetGain, now);
+
+      src.connect(g);
+      g.connect(customSfxBus || master);
+
+      const voice = { ac, source: src, gain: g };
+      customSfxActive[key].push(voice);
+      src.onended = () => {
+        customSfxActive[key] = customSfxActive[key].filter((v) => v !== voice);
+        try { src.disconnect(); } catch (_) {}
+        try { g.disconnect(); } catch (_) {}
+      };
+
+      const offset = Math.max(0, Math.min(entry.startOffset || 0, Math.max(0, entry.buffer.duration - 0.02)));
+      src.start(now, offset);
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
 
   function playTone(freq, startOffset, dur, type, vol, toDelay, targetBus) {
     const ac = ensureCtx();
@@ -643,17 +818,66 @@ window.YugenSound = (function () {
     // ※高域チャイム／箔の余韻（「ピロン」成分：1318.51Hz / 1975.53Hz）はv21で完全削除
   }
 
-  // 感性カード保存時の「物理スタンプ着弾音」（専用ブーストバス＆リミッター・効果音OFF時は無音）
+  // 感性カード保存時の「物理スタンプ着弾音」（MP3優先＋未ロード／失敗時は既存シンセへ安全フォールバック）
   function playStampSound() {
     if (!kizamuSacred || !userInteracted) return;
     const ac = ensureCtx();
     if (!ac) return;
 
+    const trigger = () => {
+      if (!kizamuSacred) return;
+      const decoded = customSfxDecoded.stampDon;
+      if (decoded && playDecodedCustomSfx(ac, 'stampDon', decoded, CUSTOM_SFX_GAIN.stampDon)) {
+        return;
+      }
+      // MP3 未デコード・失敗時は既存の重厚シンセ押印音へ安全フォールバックしつつ次回用にデコード
+      ensureCustomSfxDecoded('stampDon', ac);
+      triggerStampImpactNodes(ac);
+    };
+
     // setTimeout内でsuspendedになっていた場合はresume完了直後に発音（無音落ち防止）
     if (ac.state === 'suspended') {
-      ac.resume().then(() => triggerStampImpactNodes(ac)).catch(() => {});
+      ac.resume().then(trigger).catch(() => {});
     } else {
-      triggerStampImpactNodes(ac);
+      trigger();
+    }
+  }
+
+  // v34: 原石「つるはしで掘る」音（2:00原石落下開始 / 1400ms原石プレート出現）
+  function playGemPickaxeSound(options) {
+    const opts = options || {};
+    if (opts.fromUserAction) userInteracted = true;
+    if (!kizamuSacred || !userInteracted) return;
+    const ac = ensureCtx();
+    if (!ac) return;
+
+    const nowMs = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
+    if (nowMs - customSfxLastPlayMs.gemPickaxe < 70) return;
+    customSfxLastPlayMs.gemPickaxe = nowMs;
+
+    const gainVal = opts.mode === 'plate'
+      ? CUSTOM_SFX_GAIN.gemPickaxePlate
+      : CUSTOM_SFX_GAIN.gemPickaxeDrop;
+
+    const trigger = () => {
+      if (!kizamuSacred) return;
+      const decoded = customSfxDecoded.gemPickaxe;
+      if (decoded) {
+        playDecodedCustomSfx(ac, 'gemPickaxe', decoded, gainVal);
+        return;
+      }
+      // 初回のみオンデマンドデコード完了直後に再生
+      ensureCustomSfxDecoded('gemPickaxe', ac).then((entry) => {
+        if (entry && kizamuSacred) {
+          playDecodedCustomSfx(ac, 'gemPickaxe', entry, gainVal);
+        }
+      });
+    };
+
+    if (ac.state === 'suspended') {
+      ac.resume().then(trigger).catch(() => {});
+    } else {
+      trigger();
     }
   }
 
@@ -931,6 +1155,9 @@ window.YugenSound = (function () {
     playRecordSpinStart,
     playStampTensionCue,
     playStampSound,
+    playGemPickaxeSound,
+    preloadCustomSfx,
+    stopCustomSfx,
     playMailboxOpenSound,
     playMailFlySound,
     stopMailboxSound,
@@ -939,6 +1166,7 @@ window.YugenSound = (function () {
       if (ac && ac.state === 'suspended') {
         ac.resume().catch(() => {});
       }
+      preloadCustomSfx();
     },
     startDemoLoop,
     stopDemoLoop,
@@ -947,6 +1175,7 @@ window.YugenSound = (function () {
       if (!kizamuSacred) {
         stopRecordSpinSound();
         stopMailboxSound();
+        stopCustomSfx();
       }
     },
     isKizamuSacred() { return kizamuSacred; }

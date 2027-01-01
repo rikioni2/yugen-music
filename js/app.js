@@ -2,7 +2,7 @@
   const DB = window.YugenDB;
   const REC = window.YugenRecommender;
   const SHARE = window.YugenShare;
-  const APP_VERSION = 'v33';
+  const APP_VERSION = 'v34';
   const MAX_BOOST = (DB && DB.MAX_BOOST) || 20;
   const MAX_TAGS = (DB && DB.MAX_TAGS) || 3;
   const MAX_TAPS = 1000; // firestore.rules の taps.size() <= 1000 制約と完全一致
@@ -1396,6 +1396,9 @@
       clearTimeout(state.stampRevealTimer);
       state.stampRevealTimer = null;
     }
+    if (window.YugenSound && typeof window.YugenSound.stopCustomSfx === 'function') {
+      window.YugenSound.stopCustomSfx();
+    }
   }
 
   function openStampModal(card, options) {
@@ -1547,13 +1550,16 @@
       }
     }, 1040);
 
-    // 2ビート演出：スタンプ着弾（1040ms）の約360ms後（1400ms）に「RARE FIND｜原石発掘」プレートが浮上＋光沢スイープ
+    // 2ビート演出：スタンプ着弾（1040ms）の約360ms後（1400ms）に「RARE FIND｜原石発掘」プレートが浮上＋光沢スイープ＋つるはし音
     state.stampRevealTimer = setTimeout(() => {
       state.stampRevealTimer = null;
       const plate = document.getElementById('stampRarePlate');
       if (plate) {
         plate.classList.remove('is-awaiting-reveal');
         plate.classList.add('is-revealed');
+        if (window.YugenSound && typeof window.YugenSound.playGemPickaxeSound === 'function') {
+          window.YugenSound.playGemPickaxeSound({ mode: 'plate' });
+        }
       }
     }, 1400);
   }
@@ -2989,6 +2995,9 @@
     });
 
     window.YugenSound.playEnvelopeOpen(state.theme);
+    if (window.YugenSound && typeof window.YugenSound.preloadCustomSfx === 'function') {
+      window.YugenSound.preloadCustomSfx();
+    }
     window.YugenVisuals.triggerEnvelopeBurst(cx, cy, state.theme);
     vibrateSafe(15);
 
@@ -4699,6 +4708,9 @@
       window.YugenVisuals.startFluid(state.theme);
     }
     window.YugenSound.stopDemoLoop();
+    if (window.YugenSound && typeof window.YugenSound.resumeCtx === 'function') {
+      window.YugenSound.resumeCtx();
+    }
     mountYouTubePlayer(track.youtubeId, startAtSec || 0, { startMuted: !!opts.prewarmMuted });
 
     clearInterval(state.player.timer);
@@ -4739,13 +4751,25 @@
     if (existing && existing.parentNode) {
       existing.parentNode.removeChild(existing);
     }
+    if (window.YugenSound && typeof window.YugenSound.stopCustomSfx === 'function') {
+      window.YugenSound.stopCustomSfx('gemPickaxe');
+    }
   }
 
-  function triggerMinorGemDrop() {
+  function triggerMinorGemDrop(options) {
+    const opts = options || {};
     // YouTube iframe・Undoボタン（右下）に一切干渉せず、#kizamuZone 中央落下→波紋＆星屑→左上隅へ静かに収める
     const hostEl = document.getElementById('kizamuZone');
     if (!hostEl) return;
     clearMinorGemDrop();
+
+    // 落下開始と同時に「つるはしで掘る」MP3効果音を再生（画面を見ていなくても気づける）
+    if (window.YugenSound && typeof window.YugenSound.playGemPickaxeSound === 'function') {
+      window.YugenSound.playGemPickaxeSound({
+        mode: 'drop',
+        fromUserAction: !!opts.fromUserAction
+      });
+    }
 
     const zoneW = Math.max(220, hostEl.clientWidth || 320);
     const zoneH = Math.max(112, hostEl.clientHeight || 160);
@@ -5560,6 +5584,9 @@
       if (window.YugenSound && typeof window.YugenSound.stopMailboxSound === 'function') {
         window.YugenSound.stopMailboxSound();
       }
+      if (window.YugenSound && typeof window.YugenSound.stopCustomSfx === 'function') {
+        window.YugenSound.stopCustomSfx();
+      }
     }
   });
   window.addEventListener('blur', () => endHold({ triggerBurst: false }));
@@ -6002,7 +6029,7 @@
     if (action === 'debug-test-gem-drop') {
       if (!isDebugMode) return;
       // 本番の 2:00 原石落下演出をそのままテスト再生（state.player.gemDropped / localStorage / Firestore は一切汚さない）
-      triggerMinorGemDrop();
+      triggerMinorGemDrop({ fromUserAction: true });
       return;
     }
     if (action === 'debug-test-rare-plate') {

@@ -91,9 +91,16 @@ window.YugenPixelScene = (function () {
       x: 84,
       vx: ROBOT_IDLE_SPEED,
       dir: 1,
+      dashStage: 0,         // 0:待機 / 1:1段目キレ加速 / 2:2段目オーバードライブ
       boostTimer: 0,
+      comboWindowTimer: 0,  // 1段目中〜減速直後の2タップ目受付窓
+      bufferedDashUntil: 0, // 2段目終盤の短い先行入力（110ms）
+      hopY: 0,              // 2段目ブースト時の上方向ホップ高さ（3〜5px）
+      hopVy: 0,
+      overdriveFx: null,    // 2段目発動時の衝撃リング＆シアンゴールド火花
       targetSpeed: ROBOT_IDLE_SPEED,
       idlePauseTimer: 0,
+      lastTapMs: 0,
       trail: []
     },
     sparks: Array.from({ length: 12 }, (_, i) => ({
@@ -1241,22 +1248,57 @@ window.YugenPixelScene = (function () {
       );
     });
 
-    // 2) 手前レイヤー：ノータップ時はノロノロ漂う（時折1〜2秒静かにホバー停止）→ タップで一気に6〜8倍+加速
+    // 2) 手前レイヤー：ノータップ時はノロノロ待機 → 1タップ目で短いキレ加速(0.45s) → 2タップ目で二段ジャンプ風オーバードライブ(0.58s)
     const bot = cyberActors.robot;
     const botMinX = 8;
     const botMaxX = W - 20;
     const isBoosted = bot.boostTimer > 0;
 
+    if (bot.overdriveFx) {
+      bot.overdriveFx.life -= 1;
+      if (bot.overdriveFx.life <= 0) bot.overdriveFx = null;
+    }
+
     if (!reduced) {
+      if (bot.comboWindowTimer > 0) bot.comboWindowTimer -= 1;
+
+      // 2段目ホップ（約4.8px フワッと跳ね上がる二段ジャンプ感）
+      if (bot.hopY > 0 || bot.hopVy < 0) {
+        bot.hopY -= bot.hopVy;
+        bot.hopVy += 0.52;
+        if (bot.hopY <= 0) {
+          bot.hopY = 0;
+          bot.hopVy = 0;
+        }
+      }
+
       if (bot.boostTimer > 0) {
         bot.boostTimer -= 1;
         bot.idlePauseTimer = 0;
-      } else {
-        // 操作停止後、約1.8〜2.4秒かけて滑らかにノロノロ待機速度（0.032）へ減速
-        bot.targetSpeed = ROBOT_IDLE_SPEED + (bot.targetSpeed - ROBOT_IDLE_SPEED) * 0.925;
-        if (bot.targetSpeed < ROBOT_IDLE_SPEED + 0.008) {
+      } else if (bot.dashStage > 0) {
+        // 18fps基準で1段目 約0.44秒(8f)・2段目 約0.56秒(10f)でキレよく待機速度へ戻す
+        const decay = 0.62;
+        bot.targetSpeed = ROBOT_IDLE_SPEED + (bot.targetSpeed - ROBOT_IDLE_SPEED) * decay;
+        if (bot.targetSpeed < ROBOT_IDLE_SPEED + 0.14 && bot.hopY === 0) {
           bot.targetSpeed = ROBOT_IDLE_SPEED;
+          const prevStage = bot.dashStage;
+          bot.dashStage = 0;
+          // 2段目終盤の短い先行入力(110ms)があれば滑らかに次の1段目を発動
+          const nowMs = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
+          if (prevStage >= 2 && bot.bufferedDashUntil > nowMs) {
+            bot.bufferedDashUntil = 0;
+            bot.dashStage = 1;
+            bot.boostTimer = 2;
+            bot.comboWindowTimer = 10;
+            bot.targetSpeed = 1.95;
+            bot.vx = bot.dir * 1.65;
+            bot.idlePauseTimer = 0;
+          } else {
+            bot.bufferedDashUntil = 0;
+          }
         }
+      } else {
+        bot.targetSpeed = ROBOT_IDLE_SPEED;
       }
 
       // 端付近で折り返し
@@ -1266,9 +1308,9 @@ window.YugenPixelScene = (function () {
         bot.dir = 1;
       }
 
-      // 完全待機中はときどき1〜2秒ゆっくりホバー停止して静けさを演出
+      // 完全待機中はときどき1〜2秒ゆっくりホバー停止して静けさを演出（v33維持）
       let effectiveSpeed = bot.targetSpeed;
-      if (!isBoosted && bot.targetSpeed <= ROBOT_IDLE_SPEED + 0.005) {
+      if (bot.dashStage === 0 && !isBoosted) {
         if (bot.idlePauseTimer > 0) {
           bot.idlePauseTimer -= 1;
           effectiveSpeed = 0;
@@ -1279,38 +1321,81 @@ window.YugenPixelScene = (function () {
       }
 
       const desiredVx = bot.dir * effectiveSpeed;
-      bot.vx += (desiredVx - bot.vx) * (isBoosted ? 0.34 : 0.14);
+      const lerpRate = bot.dashStage >= 2 ? 0.45 : (bot.dashStage === 1 ? 0.36 : 0.24);
+      bot.vx += (desiredVx - bot.vx) * lerpRate;
       bot.x = Math.max(botMinX, Math.min(botMaxX, bot.x + bot.vx));
 
-      // 待機中はトレイル完全無し、加速中のみネオン光跡（2〜4粒）を記録
-      if (isBoosted || Math.abs(bot.vx) > 0.30) {
-        bot.trail.unshift({ x: bot.x, dir: bot.dir });
-        if (bot.trail.length > 4) bot.trail.pop();
+      // 光跡：待機中は0粒、1段目は最大2粒、2段目オーバードライブは4〜5粒
+      const trailLimit = bot.dashStage >= 2 ? 5 : (bot.dashStage === 1 ? 2 : 0);
+      if (trailLimit > 0 && Math.abs(bot.vx) > 0.28) {
+        bot.trail.unshift({ x: bot.x, yOff: Math.round(bot.hopY), dir: bot.dir, stage: bot.dashStage });
+        while (bot.trail.length > trailLimit) bot.trail.pop();
       } else if (bot.trail.length > 0) {
         bot.trail.pop();
       }
+    } else {
+      bot.hopY = 0;
+      bot.hopVy = 0;
+      bot.dashStage = 0;
+      bot.trail = [];
     }
 
     const bx = Math.floor(bot.x);
-    const isFast = !reduced && (isBoosted || Math.abs(bot.vx) > 0.30);
-    const hover = reduced ? 0 : Math.round(Math.sin(t * (isFast ? 0.44 : 0.09)) * (isFast ? 2.1 : 0.85));
-    const botY = groundY - 12 - hover;
+    const isStage2 = !reduced && bot.dashStage >= 2;
+    const isStage1 = !reduced && bot.dashStage === 1;
+    const isFast = isStage1 || isStage2;
+    const hover = reduced ? 0 : Math.round(Math.sin(t * (isFast ? 0.42 : 0.09)) * (isFast ? 1.6 : 0.85));
+    const hopPx = reduced ? 0 : Math.round(bot.hopY);
+    const botY = groundY - 12 - hover - hopPx;
 
-    // 加速中のみ進行方向と逆側にネオンシアンの短いライトトレイル＆噴射光粒（2〜4粒）
+    // 2段目発動時の足元／背面の衝撃リング＆5粒のシアンゴールド火花
+    if (bot.overdriveFx && !reduced) {
+      const fx = bot.overdriveFx;
+      const p = 1 - fx.life / 9;
+      const ringR = Math.round(3 + p * 7);
+      const rx = Math.floor(fx.x);
+      const ry = Math.floor(fx.y);
+      c.globalAlpha = Math.max(0.15, (fx.life / 9) * 0.92);
+      if (!isInsideScreen(rx - ringR, ry, 2)) px(c, rx - ringR, ry, 2, 1, '#22D3EE');
+      if (!isInsideScreen(rx + ringR - 1, ry, 2)) px(c, rx + ringR - 1, ry, 2, 1, '#22D3EE');
+      if (!isInsideScreen(rx - 1, ry - Math.round(ringR * 0.55), 2)) px(c, rx - 1, ry - Math.round(ringR * 0.55), 3, 1, '#FDE047');
+      if (!isInsideScreen(rx - 1, ry + Math.round(ringR * 0.45), 2)) px(c, rx - 1, ry + Math.round(ringR * 0.45), 3, 1, '#E879F9');
+      fx.sparks.forEach((sp) => {
+        const sx = Math.floor(rx + sp.dx * p);
+        const sy = Math.floor(ry + sp.dy * p);
+        if (!isInsideScreen(sx, sy, 2)) {
+          px(c, sx, sy, sp.sz, sp.sz, sp.col);
+        }
+      });
+      c.globalAlpha = 1;
+    }
+
+    // 光跡描画（1段目：控えめ2粒、2段目：鮮やか4〜5粒＋ゴールド混色）
+    const trailDenom = Math.max(2, bot.trail.length + 1);
     bot.trail.forEach((tr, idx) => {
-      const fade = (4 - idx) / 5;
+      const fade = (bot.trail.length - idx) / trailDenom;
       const tailX = Math.floor(tr.x) + (tr.dir > 0 ? -3 - idx * 3 : 10 + idx * 3);
-      c.globalAlpha = fade * 0.78;
-      px(c, tailX, botY + 5, 3, 2, '#22D3EE');
-      px(c, tailX + (tr.dir > 0 ? -1 : 2), botY + 8, 2, 1, idx % 2 === 0 ? '#E879F9' : '#7DD3FC');
+      const tailY = groundY - 12 - hover - (tr.yOff || 0);
+      c.globalAlpha = fade * (tr.stage >= 2 ? 0.90 : 0.62);
+      px(c, tailX, tailY + 5, tr.stage >= 2 ? 4 : 3, 2, tr.stage >= 2 && idx === 0 ? '#FDE047' : '#22D3EE');
+      px(c, tailX + (tr.dir > 0 ? -1 : 2), tailY + 8, 2, 1, idx % 2 === 0 ? '#E879F9' : '#7DD3FC');
     });
     c.globalAlpha = 1;
 
-    // 加速中は頭頂アンテナとバイザーの輝度をアップ＋進行方向へ1px前傾
-    drawShadow(c, bx + 5, groundY, isFast ? 6 : 5, 0.42);
-    if (isFast) {
-      c.globalAlpha = 0.36;
-      px(c, bx + 2, botY - 2, 6, 4, '#FDE047');
+    // 影（2段目ホップで軽く縮小・薄化）
+    const botShadowW = isStage2 ? Math.max(3, 5 - Math.round(hopPx * 0.35)) : (isStage1 ? 6 : 5);
+    const botShadowAlpha = isStage2 ? Math.max(0.22, 0.42 - hopPx * 0.03) : 0.42;
+    drawShadow(c, bx + 5, groundY, botShadowW, botShadowAlpha);
+
+    // 1段目：控えめ発光 / 2段目：強いシアンゴールド発光
+    if (isStage2) {
+      c.globalAlpha = 0.52;
+      px(c, bx + 1, botY - 3, 8, 5, '#FDE047');
+      px(c, bx, botY + 3, 10, 6, '#22D3EE');
+      c.globalAlpha = 1;
+    } else if (isStage1) {
+      c.globalAlpha = 0.24;
+      px(c, bx + 2, botY - 2, 6, 3, '#FDE047');
       px(c, bx + 1, botY + 4, 8, 4, '#22D3EE');
       c.globalAlpha = 1;
     }
@@ -1436,10 +1521,43 @@ window.YugenPixelScene = (function () {
     cuteActors.cat.squash = 0;
   }
 
+  function resetCyberRobotIdle() {
+    const bot = cyberActors.robot;
+    bot.dashStage = 0;
+    bot.boostTimer = 0;
+    bot.comboWindowTimer = 0;
+    bot.bufferedDashUntil = 0;
+    bot.hopY = 0;
+    bot.hopVy = 0;
+    bot.overdriveFx = null;
+    bot.idlePauseTimer = 0;
+    bot.lastTapMs = 0;
+    bot.targetSpeed = ROBOT_IDLE_SPEED;
+    bot.vx = bot.dir * ROBOT_IDLE_SPEED;
+    bot.trail = [];
+  }
+
+  function spawnRobotOverdriveFx(bot) {
+    const backDir = bot.dir > 0 ? -1 : 1;
+    bot.overdriveFx = {
+      x: bot.x + 5,
+      y: H - 12,
+      life: 9,
+      sparks: [
+        { dx: backDir * 12, dy: -6, sz: 2, col: '#FDE047' },
+        { dx: backDir * 14, dy: 2,  sz: 2, col: '#22D3EE' },
+        { dx: backDir * 9,  dy: -10, sz: 1, col: '#FFFFFF' },
+        { dx: -backDir * 7, dy: -7, sz: 1, col: '#E879F9' },
+        { dx: backDir * 6,  dy: 6,  sz: 1, col: '#7DD3FC' }
+      ]
+    };
+  }
+
   function start(themeName) {
     currentTheme = SCENE_RENDERERS[themeName] ? themeName : 'calm';
-    // 再生開始・再表示時は猫を落ち着いた地上待機状態（y=0）へ初期化
+    // 再生開始・再表示時は猫・ロボットを落ち着いた待機状態へ初期化
     resetCuteCatIdle();
+    resetCyberRobotIdle();
     syncGeometry();
     if (!canvas) return;
     ctx = canvas.getContext('2d');
@@ -1474,11 +1592,7 @@ window.YugenPixelScene = (function () {
     pulseEnergy = 0;
     holdGlow = 0;
     resetCuteCatIdle();
-    cyberActors.robot.boostTimer = 0;
-    cyberActors.robot.idlePauseTimer = 0;
-    cyberActors.robot.targetSpeed = ROBOT_IDLE_SPEED;
-    cyberActors.robot.vx = cyberActors.robot.dir * ROBOT_IDLE_SPEED;
-    cyberActors.robot.trail = [];
+    resetCyberRobotIdle();
   }
 
   function setTheme(themeName) {
@@ -1588,21 +1702,70 @@ window.YugenPixelScene = (function () {
         }
       }
 
-      // 近未来的（futuristic）：ノロノロ待機(0.032)からタップ瞬間にギュンと急加速（tap:1.95 / hold:2.65 / burst:3.55）
+      // 近未来的（futuristic）：1タップ目＝短いキレ加速(0.45s・dashStage=1)、加速中の2タップ目＝二段ジャンプ風オーバードライブ(0.58s・dashStage=2)
       if (currentTheme === 'futuristic') {
         const bot = cyberActors.robot;
-        const dur = type === 'burst' ? 34 : (type === 'hold' ? 22 : 22);
-        const nextSpeed = type === 'burst' ? 3.55 : (type === 'hold' ? 2.65 : 1.95);
+        const nowMs = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
         bot.idlePauseTimer = 0;
-        bot.boostTimer = Math.max(bot.boostTimer, dur);
-        bot.targetSpeed = Math.max(bot.targetSpeed, nextSpeed);
+
         if (type === 'burst') {
+          // 解放バースト：方向反転＋2段目級オーバードライブ（単発で約0.61秒にキレよく収束）
           bot.dir *= -1;
-        }
-        // タップ直後の初速キックで加速の対比をハッキリ見せる
-        const kick = type === 'burst' ? 2.6 : (type === 'hold' ? 1.85 : 1.40);
-        if (Math.abs(bot.vx) < kick) {
-          bot.vx = bot.dir * kick;
+          bot.dashStage = 2;
+          bot.boostTimer = 4;
+          bot.comboWindowTimer = 0;
+          bot.bufferedDashUntil = 0;
+          bot.targetSpeed = 3.20;
+          bot.vx = bot.dir * 2.75;
+          bot.hopY = Math.max(bot.hopY, 1);
+          bot.hopVy = -2.05;
+          spawnRobotOverdriveFx(bot);
+        } else if (type === 'hold') {
+          // 長押し刻み（250ms間隔）：1段目をリフレッシュ、すでに1段目中なら2段目へ昇格
+          if (bot.dashStage === 0) {
+            bot.dashStage = 1;
+            bot.boostTimer = 2;
+            bot.comboWindowTimer = 9;
+            bot.targetSpeed = 1.95;
+            bot.vx = bot.dir * Math.max(Math.abs(bot.vx), 1.60);
+          } else if (bot.dashStage === 1 && bot.boostTimer <= 1) {
+            bot.dashStage = 2;
+            bot.boostTimer = 3;
+            bot.comboWindowTimer = 0;
+            bot.targetSpeed = 2.85;
+            bot.vx = bot.dir * 2.45;
+            bot.hopVy = -1.95;
+            spawnRobotOverdriveFx(bot);
+          }
+        } else {
+          // 短タップ（tap）：35ms以内の同一イベント重複のみ抑止
+          if (nowMs - bot.lastTapMs >= 35) {
+            bot.lastTapMs = nowMs;
+            if (bot.dashStage === 0 && bot.comboWindowTimer === 0) {
+              // 1タップ目：短くキレのある1段加速（約0.44秒で待機速度へ戻る）
+              bot.dashStage = 1;
+              bot.boostTimer = 2;
+              bot.comboWindowTimer = 10; // 約0.56秒の2段目受付窓
+              bot.bufferedDashUntil = 0;
+              bot.targetSpeed = 1.95;
+              bot.vx = bot.dir * 1.65;
+            } else if (bot.dashStage === 1 || (bot.dashStage === 0 && bot.comboWindowTimer > 0)) {
+              // 2タップ目：二段ジャンプ風オーバードライブ（1.51倍速＋約4.9pxホップ＋衝撃リング＆火花・約0.56秒）
+              bot.dashStage = 2;
+              bot.boostTimer = 3;
+              bot.comboWindowTimer = 0;
+              bot.bufferedDashUntil = 0;
+              bot.targetSpeed = 2.95;
+              bot.vx = bot.dir * 2.55;
+              bot.hopVy = -2.0;
+              spawnRobotOverdriveFx(bot);
+            } else if (bot.dashStage >= 2) {
+              // 2段目中の連打：基本無視し、減速終盤の110msのみ次の1段目として先行入力
+              if (bot.boostTimer === 0 && Math.abs(bot.vx) < 0.75) {
+                bot.bufferedDashUntil = nowMs + 110;
+              }
+            }
+          }
         }
       }
     } else {
